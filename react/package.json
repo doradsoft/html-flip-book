@@ -43,7 +43,7 @@
 		"html-flip-book-vanilla": "*"
 	},
 	"devDependencies": {
-		"@types/react": "^19.2.13",
+		"@types/react": "^19.3.3",
 		"@types/react-dom": "^19.2.3"
 	}
 }
