@@ -13,6 +13,7 @@ const heIL = {
 		"toolbarItem.download.to": "עד",
 		"toolbarItem.download.download": "הורד",
 		"toolbarItem.download.error": "ההורדה נכשלה — נסו שוב",
+		"toolbarItem.download.invalidRange": "טווח לא תקין: ההתחלה אחרי הסיום.",
 		"command.downloadEntireBook": "הורד את כל הספר",
 		"command.jumpToToc": "תוכן העניינים",
 		"command.jumpToFirstPage": "עמוד ראשון",

@@ -398,3 +398,51 @@ describe("DownloadDropdown content slot", () => {
 		expect(await screen.findByTestId("hint")).toBeTruthy();
 	});
 });
+
+describe("DownloadDropdown range validation", () => {
+	it("blocks download and explains when the range is reversed", () => {
+		const onDownloadPageRange = vi.fn().mockResolvedValue(null);
+		renderDropdown(() => ({ onDownloadPageRange }));
+		const [fromSelect, toSelect] = screen.getAllByRole("combobox");
+
+		fireEvent.change(fromSelect, { target: { value: "2" } });
+		fireEvent.change(toSelect, { target: { value: "1" } });
+
+		const error = screen.getByRole("alert");
+		expect(error.textContent).toBe("Invalid range: the start is after the end.");
+		expect(primaryButton()).toHaveProperty("disabled", true);
+		fireEvent.click(primaryButton());
+		expect(onDownloadPageRange).not.toHaveBeenCalled();
+	});
+
+	it("re-enables download when the range becomes valid again", async () => {
+		const onDownloadPageRange = vi.fn().mockResolvedValue({ ext: "pdf", data: btoa("pdf") });
+		renderDropdown(() => ({ onDownloadPageRange }));
+		const [fromSelect, toSelect] = screen.getAllByRole("combobox");
+
+		fireEvent.change(fromSelect, { target: { value: "2" } });
+		fireEvent.change(toSelect, { target: { value: "1" } });
+		screen.getByRole("alert");
+
+		fireEvent.change(toSelect, { target: { value: "2" } });
+		expect(screen.queryByRole("alert")).toBeNull();
+		expect(primaryButton()).toHaveProperty("disabled", false);
+		fireEvent.click(primaryButton());
+		await waitFor(() => expect(onDownloadPageRange).toHaveBeenCalledTimes(1));
+		expect(onDownloadPageRange.mock.calls[0][0]).toEqual([2]);
+	});
+
+	it("allows a single page when start equals end", async () => {
+		const onDownloadPageRange = vi.fn().mockResolvedValue({ ext: "pdf", data: btoa("pdf") });
+		renderDropdown(() => ({ onDownloadPageRange }));
+		const [fromSelect, toSelect] = screen.getAllByRole("combobox");
+
+		fireEvent.change(fromSelect, { target: { value: "1" } });
+		fireEvent.change(toSelect, { target: { value: "1" } });
+
+		expect(screen.queryByRole("alert")).toBeNull();
+		fireEvent.click(primaryButton());
+		await waitFor(() => expect(onDownloadPageRange).toHaveBeenCalledTimes(1));
+		expect(onDownloadPageRange.mock.calls[0][0]).toEqual([1]);
+	});
+});
