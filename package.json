@@ -74,7 +74,7 @@
 		"pdf-merger-js": "^5.1.2",
 		"react": "^19.3.1",
 		"react-dom": "^19.3.1",
-		"sass": "^1.109.0",
+		"sass": "^2.1.0",
 		"semver": "^7.8.6",
 		"typedoc": "^0.28.20",
 		"typescript": "^7.0.2",
