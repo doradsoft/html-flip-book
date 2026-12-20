@@ -33,6 +33,15 @@ export const mocked: {
 
 		constructor(options: Record<string, unknown>) {
 			this.options = options;
+			const turnedLeaves = Array.isArray(options.initialTurnedLeaves)
+				? (options.initialTurnedLeaves as number[])
+				: [];
+			const pagesCount = typeof options.pagesCount === "number" ? options.pagesCount : 0;
+			if (turnedLeaves.length > 0 && pagesCount > 0) {
+				const firstVisiblePage = Math.max(...turnedLeaves) * 2 + 1;
+				this.currentPageIndex =
+					firstVisiblePage >= pagesCount ? (Math.ceil(pagesCount / 2) - 1) * 2 : firstVisiblePage;
+			}
 			mocked.instances.push(this);
 		}
 	},
