@@ -21,7 +21,10 @@ describe("covered page preparation", () => {
 	beforeEach(() => {
 		({ container, pages } = createMockContainer(24));
 		for (const page of pages) {
-			page.innerHTML = '<div class="flipbook-page-scrollport">Original reader content</div>';
+			const scrollport = document.createElement("div");
+			scrollport.className = "flipbook-page-scrollport";
+			scrollport.textContent = "Original reader content";
+			page.replaceChildren(scrollport);
 		}
 		callbacks = new Map();
 		nextFrame = 0;
@@ -56,8 +59,20 @@ describe("covered page preparation", () => {
 		return book;
 	}
 
+	function pageAt(index: number): HTMLDivElement {
+		const page = pages.at(index);
+		if (!page) throw new Error(`missing page ${index}`);
+		return page;
+	}
+
+	function scrollportElement(page: HTMLElement): HTMLElement {
+		const child = page.firstElementChild;
+		if (!(child instanceof HTMLElement)) throw new Error("missing scrollport element");
+		return child;
+	}
+
 	function visibility(index: number) {
-		return (pages[index].firstElementChild as HTMLElement).style.contentVisibility;
+		return scrollportElement(pageAt(index)).style.contentVisibility;
 	}
 
 	function frame() {
@@ -82,8 +97,7 @@ describe("covered page preparation", () => {
 				displayAtBookmarkMeasure === undefined
 			) {
 				displayAtBookmarkMeasure = pages[2].style.display;
-				visibleContentAtBookmarkMeasure = (pages[13].firstElementChild as HTMLElement).style
-					.contentVisibility;
+				visibleContentAtBookmarkMeasure = visibility(13);
 			}
 			return originalGetComputedStyle(element, pseudoElement);
 		});
@@ -98,7 +112,7 @@ describe("covered page preparation", () => {
 		book.render(container);
 		expect(displayAtBookmarkMeasure).toBe("none");
 		expect(visibleContentAtBookmarkMeasure).toBe("hidden");
-		expect((pages[13].firstElementChild as HTMLElement).style.contentVisibility).toBe("visible");
+		expect(visibility(13)).toBe("visible");
 	});
 
 	it("keeps the initial spread and its preparation window ready synchronously", () => {
@@ -125,14 +139,12 @@ describe("covered page preparation", () => {
 	it("prepares covered pages by distance from the current spread", () => {
 		const reader = open("ltr", 1, true);
 		for (const page of pages) {
-			const scrollport = page.firstElementChild as HTMLElement;
-			scrollport.textContent = "";
+			scrollportElement(page).textContent = "";
 		}
 		reader.jumpToPage(17);
 		for (const index of [16, 19, 20]) {
-			const scrollport = pages[index].firstElementChild as HTMLElement;
 			// Writing into the existing scrollport models a late adapter commit.
-			scrollport.textContent = `page ${index}`;
+			scrollportElement(pageAt(index)).textContent = `page ${index}`;
 		}
 		reader.refreshPageContent([16, 19, 20]);
 
@@ -183,7 +195,7 @@ describe("covered page preparation", () => {
 			engine.onDragUpdate({ center: { x: move } });
 			for (const index of [17, 18, 19, 20]) {
 				expect(visibility(index)).toBe("visible");
-				expect(pages[index].style.display).not.toBe("none");
+				expect(pageAt(index).style.display).not.toBe("none");
 			}
 		},
 	);
@@ -198,7 +210,7 @@ describe("covered page preparation", () => {
 		(direction, leavesBuffer) => {
 			const reader = open(direction, leavesBuffer, true);
 			const underlay = pages[11];
-			const pane = underlay.firstElementChild as HTMLElement;
+			const pane = scrollportElement(underlay);
 			// The preceding paper is outside the ordinary paper buffer at rest.
 			expect(underlay.style.opacity).toBe("0");
 			const engine = getFlipBookInternals(reader);
@@ -223,12 +235,12 @@ describe("covered page preparation", () => {
 	it("keeps both facing pages visible with a zero content buffer", () => {
 		const reader = open("ltr", 0);
 		for (const index of [13, 14]) {
-			expect(pages[index].style.display).not.toBe("none");
+			expect(pageAt(index).style.display).not.toBe("none");
 			expect(visibility(index)).toBe("visible");
 		}
 		reader.jumpToPage(17);
 		for (const index of [17, 18]) {
-			expect(pages[index].style.display).not.toBe("none");
+			expect(pageAt(index).style.display).not.toBe("none");
 			expect(visibility(index)).toBe("visible");
 		}
 	});
@@ -310,7 +322,7 @@ describe("covered page preparation", () => {
 
 	it("skips a covered page removed before its preparation frame", () => {
 		open().jumpToPage(17);
-		const removed = pages[19].firstElementChild as HTMLElement;
+		const removed = scrollportElement(pages[19]);
 		removed.remove();
 		finishPreparation();
 		expect(removed.style.contentVisibility).toBe("hidden");

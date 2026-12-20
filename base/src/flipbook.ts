@@ -62,6 +62,56 @@ interface PageSizingGeometry {
 	containerHeight: number;
 }
 
+/** Precomputed window state for one buffer visibility pass. */
+interface BufferVisibilityPlan {
+	leavesCount: number;
+	currentLeafIndex: number;
+	paperBuffer: number;
+	contentBuffer: number;
+	bufferStart: number;
+	bufferEnd: number;
+	coverLeafIndices: Set<number>;
+	exposedContent: Set<number>;
+	requiredContent: Set<number>;
+	nextVisibilityLeaves: Set<number> | undefined;
+}
+
+/** Per-leaf visibility outcome shared by the page and scrollport passes. */
+interface LeafVisibilityFlags {
+	visible: boolean;
+	retainLayout: boolean;
+	isCoverLeaf: boolean;
+}
+
+/** Expose the two pages either side of a face so neighbors stay rendered. */
+function exposeAroundPage(exposedContent: Set<number>, index: number): void {
+	for (let offset = -2; offset <= 2; offset++) exposedContent.add(index + offset);
+}
+
+/** Add a leaf index to a visibility window when it refers to a real leaf. */
+function includeLeaf(next: Set<number>, leavesCount: number, index: number): void {
+	if (Number.isInteger(index) && index >= 0 && index < leavesCount) next.add(index);
+}
+
+/** Whether a page element still occupies a rendered paper box. */
+function hasVisibleBox(page: HTMLElement | undefined): boolean {
+	return !!page && page.style.display !== "none";
+}
+
+/** Whether a scrollport currently holds consumer-rendered content. */
+function scrollportHasContent(scrollport: HTMLElement): boolean {
+	const content = scrollport.firstElementChild;
+	if (content?.classList.contains("flipbook-page-content")) return content.hasChildNodes();
+	return scrollport.hasChildNodes();
+}
+
+/** The engine-owned scrollport child of a page element, when present. */
+function scrollportChild(page: HTMLElement): HTMLElement | undefined {
+	const child = page.firstElementChild;
+	if (!(child instanceof HTMLElement)) return undefined;
+	return child.classList.contains("flipbook-page-scrollport") ? child : undefined;
+}
+
 /**
  * Core FlipBook class for creating realistic page-flip animations.
  *
@@ -966,6 +1016,7 @@ class FlipBook {
 		this.bookmarkLayer.setMouseMode(this.mouseMode);
 		this.bookmarkLayer.setProvider(this.getBookmarkProvider());
 
+		let leaf: Leaf | undefined;
 		this.pageElements.forEach((pageElement, pageIndex) => {
 			const leafIndex = Math.floor(pageIndex / 2);
 
@@ -974,7 +1025,7 @@ class FlipBook {
 
 			pageElement.classList.add(isOddPage ? "odd" : "even");
 			if (isOddPage) {
-				this.leaves[leafIndex] = new Leaf(
+				leaf = new Leaf(
 					leafIndex,
 					[pageElement, undefined],
 					isInitiallyTurned,
@@ -998,7 +1049,7 @@ class FlipBook {
 						if (
 							this.prevVisiblePageIndices &&
 							this.prevVisiblePageIndices.length === currentVisiblePageIndices.length &&
-							currentVisiblePageIndices.every((v, i) => v === this.prevVisiblePageIndices?.[i])
+							currentVisiblePageIndices.every((v, i) => v === this.prevVisiblePageIndices?.at(i))
 						) {
 							return;
 						}
@@ -1009,9 +1060,10 @@ class FlipBook {
 						this.onTurned(currentVisiblePageIndices, prevVisiblePageIndices);
 					},
 				);
-			} else {
+				this.leaves.splice(leafIndex, 1, leaf);
+			} else if (leaf) {
 				// Even page (back side of leaf) — attach to the leaf created above.
-				this.leaves[leafIndex].pages[1] = pageElement;
+				leaf.pages[1] = pageElement;
 			}
 		});
 
@@ -1110,200 +1162,365 @@ class FlipBook {
 		refreshedLeaves?: ReadonlySet<number>,
 		prepareSynchronously = false,
 	): void {
-		if (this.leavesBuffer === undefined) {
-			return; // No buffer - all leaves stay visible
+		if (this.leavesBuffer === undefined || this.leaves.length === 0) {
+			return; // No buffer, or nothing to hide — all leaves stay visible
 		}
+		const plan = this.computeBufferVisibilityPlan(this.leavesBuffer);
+		this.pendingContentPreparation.clear();
+		const canPrepareLater = this.canDeferContentPreparation(prepareSynchronously);
+		for (const index of this.bufferVisibilityTargets(plan, refreshedLeaves)) {
+			this.applyLeafBufferVisibility(index, plan, canPrepareLater);
+		}
+		this.previousVisibilityLeaves = plan.nextVisibilityLeaves;
+		this.bufferContentInitialized = true;
+		this.scheduleContentPreparation();
+	}
 
+	private canDeferContentPreparation(prepareSynchronously: boolean): boolean {
+		return (
+			!prepareSynchronously &&
+			this.bufferContentInitialized &&
+			typeof requestAnimationFrame === "function" &&
+			typeof cancelAnimationFrame === "function"
+		);
+	}
+
+	private computeBufferVisibilityPlan(leavesBuffer: number): BufferVisibilityPlan {
 		const leavesCount = this.leaves.length;
-		if (leavesCount === 0) return;
-
-		// Find the current leaf index (the first non-turned leaf, or last leaf if all turned)
-		const [leftLeaf, rightLeaf] = this.currentOrTurningLeaves;
-		const currentLeafIndex = rightLeaf?.index ?? leftLeaf?.index ?? 0;
-
-		// Calculate buffer range
+		const currentLeafIndex = this.currentBufferCenterLeafIndex();
 		// Keep opaque paper boxes even when their covered content is dormant.
 		// Removing the boxes changes the antialiased edge of the paper stack.
-		const paperBuffer = Math.max(1, this.leavesBuffer);
+		const paperBuffer = Math.max(1, leavesBuffer);
 		// React mounts a handoff margin (three leaves for buffer zero, two
 		// otherwise), plus one retiring leaf. Its window centers on the last
 		// turned face, one leaf behind this first unturned leaf. Retain that
 		// bounded window so completing a turn cannot discard mounted text layout.
-		const contentBuffer = this.leavesBuffer + (this.leavesBuffer === 0 ? 3 : 2) + 2;
-		const bufferStart = Math.max(0, currentLeafIndex - paperBuffer);
-		const bufferEnd = Math.min(leavesCount - 1, currentLeafIndex + paperBuffer);
+		const contentBuffer = leavesBuffer + (leavesBuffer === 0 ? 3 : 2) + 2;
+		const plan: BufferVisibilityPlan = {
+			leavesCount,
+			currentLeafIndex,
+			paperBuffer,
+			contentBuffer,
+			bufferStart: Math.max(0, currentLeafIndex - paperBuffer),
+			bufferEnd: Math.min(leavesCount - 1, currentLeafIndex + paperBuffer),
+			coverLeafIndices: this.collectCoverLeafIndices(),
+			exposedContent: new Set<number>(),
+			requiredContent: new Set(this.prevVisiblePageIndices ?? [0, 1]),
+			nextVisibilityLeaves: this.keepPageContentLayout ? new Set<number>() : undefined,
+		};
+		// Buffering keeps React content mounted, but opaque paper occludes most
+		// of it. Render only the current spread, its immediate underlays, and
+		// every in-flight leaf's neighbors. Keep the paper boxes/boards intact.
+		this.exposeCurrentSpreadContent(plan);
+		this.exposeFlippingLeavesContent(plan);
+		this.exposeHoveredLeafContent(plan);
+		this.fillNextVisibilityWindow(plan);
+		return plan;
+	}
 
+	private currentBufferCenterLeafIndex(): number {
+		// The first non-turned leaf, or the last leaf if all turned.
+		const [leftLeaf, rightLeaf] = this.currentOrTurningLeaves;
+		return rightLeaf?.index ?? leftLeaf?.index ?? 0;
+	}
+
+	private collectCoverLeafIndices(): Set<number> {
 		// Cover leaves must always stay visible — they are cover-sized and sit behind
 		// all leaf-sized pages, acting as the physical book boards. Hiding them would
 		// remove the realistic "frame" effect.
 		const coverLeafIndices = new Set<number>();
-		if (this.coverPageIndices) {
-			const indices =
-				this.coverPageIndices === "auto" ? [0, this.pagesCount - 1] : this.coverPageIndices;
-			for (const pageIdx of indices) {
-				coverLeafIndices.add(Math.floor(pageIdx / 2));
-			}
+		if (!this.coverPageIndices) return coverLeafIndices;
+		const indices =
+			this.coverPageIndices === "auto" ? [0, this.pagesCount - 1] : this.coverPageIndices;
+		for (const pageIndex of indices) {
+			coverLeafIndices.add(Math.floor(pageIndex / 2));
 		}
-		// Buffering keeps React content mounted, but opaque paper occludes most
-		// of it. Render only the current spread, its immediate underlays, and
-		// every in-flight leaf's neighbors. Keep the paper boxes/boards intact.
-		const exposedContent = new Set<number>();
-		const expose = (index: number) => {
-			for (let offset = -2; offset <= 2; offset++) exposedContent.add(index + offset);
-		};
-		for (const index of this.prevVisiblePageIndices ?? [0, 1]) expose(index);
-		const requiredContent = new Set(this.prevVisiblePageIndices ?? [0, 1]);
-		const nextVisibilityLeaves = this.keepPageContentLayout ? new Set<number>() : undefined;
+		return coverLeafIndices;
+	}
+
+	private exposeCurrentSpreadContent(plan: BufferVisibilityPlan): void {
+		for (const index of this.prevVisiblePageIndices ?? [0, 1]) {
+			exposeAroundPage(plan.exposedContent, index);
+		}
+	}
+
+	private exposeFlippingLeavesContent(plan: BufferVisibilityPlan): void {
 		for (const leaf of this.leaves) {
-			if (this.activeFlips.has(leaf.index) || leaf.isFlipping) {
-				nextVisibilityLeaves?.add(leaf.index);
-				expose(leaf.index * 2);
-				expose(leaf.index * 2 + 1);
-				// Both moving faces and their immediate underlays must be ready
-				// before the input handler returns, including overlapping turns.
-				for (let offset = -1; offset <= 2; offset++) {
-					requiredContent.add(leaf.index * 2 + offset);
-				}
-			}
-		}
-		if (this.hoveredLeaf) {
+			if (!this.activeFlips.has(leaf.index) && !leaf.isFlipping) continue;
+			plan.nextVisibilityLeaves?.add(leaf.index);
+			exposeAroundPage(plan.exposedContent, leaf.index * 2);
+			exposeAroundPage(plan.exposedContent, leaf.index * 2 + 1);
+			// Both moving faces and their immediate underlays must be ready
+			// before the input handler returns, including overlapping turns.
 			for (let offset = -1; offset <= 2; offset++) {
-				requiredContent.add(this.hoveredLeaf.index * 2 + offset);
+				plan.requiredContent.add(leaf.index * 2 + offset);
 			}
 		}
-		let leavesToUpdate: Iterable<number> = this.leaves.keys();
-		if (nextVisibilityLeaves) {
-			const include = (index: number) => {
-				if (Number.isInteger(index) && index >= 0 && index < leavesCount)
-					nextVisibilityLeaves.add(index);
-			};
-			for (const index of coverLeafIndices) include(index);
-			const radius = Math.max(paperBuffer, contentBuffer);
-			for (
-				let index = Math.max(0, Math.ceil(currentLeafIndex - radius));
-				index <= Math.min(leavesCount - 1, currentLeafIndex + radius);
-				index++
+	}
+
+	private exposeHoveredLeafContent(plan: BufferVisibilityPlan): void {
+		if (!this.hoveredLeaf) return;
+		for (let offset = -1; offset <= 2; offset++) {
+			plan.requiredContent.add(this.hoveredLeaf.index * 2 + offset);
+		}
+	}
+
+	private fillNextVisibilityWindow(plan: BufferVisibilityPlan): void {
+		const next = plan.nextVisibilityLeaves;
+		if (!next) return;
+		for (const index of plan.coverLeafIndices) includeLeaf(next, plan.leavesCount, index);
+		const radius = Math.max(plan.paperBuffer, plan.contentBuffer);
+		const first = Math.max(0, Math.ceil(plan.currentLeafIndex - radius));
+		const last = Math.min(plan.leavesCount - 1, plan.currentLeafIndex + radius);
+		for (let index = first; index <= last; index++) includeLeaf(next, plan.leavesCount, index);
+		for (const page of plan.exposedContent)
+			includeLeaf(next, plan.leavesCount, Math.floor(page / 2));
+		for (const page of plan.requiredContent)
+			includeLeaf(next, plan.leavesCount, Math.floor(page / 2));
+	}
+
+	private bufferVisibilityTargets(
+		plan: BufferVisibilityPlan,
+		refreshedLeaves?: ReadonlySet<number>,
+	): Iterable<number> {
+		const next = plan.nextVisibilityLeaves;
+		if (!next || !this.previousVisibilityLeaves) return this.leaves.keys();
+		// Distant pages remain hidden after the initial pass. Revisit the
+		// previous window to retire it, the new window to expose it, and
+		// any slots the consumer explicitly replaced without reading styles
+		// on every page in a large book.
+		const changed = new Set([...this.previousVisibilityLeaves, ...next]);
+		this.addRefreshedLeafTargets(changed, plan.leavesCount, refreshedLeaves);
+		return [...changed].sort((left, right) => left - right);
+	}
+
+	private addRefreshedLeafTargets(
+		changed: Set<number>,
+		leavesCount: number,
+		refreshedLeaves?: ReadonlySet<number>,
+	): void {
+		for (const index of refreshedLeaves ?? []) {
+			if (Number.isInteger(index) && index >= 0 && index < leavesCount) changed.add(index);
+		}
+	}
+
+	private applyLeafBufferVisibility(
+		index: number,
+		plan: BufferVisibilityPlan,
+		canPrepareLater: boolean,
+	): void {
+		const leaf = this.leaves.at(index);
+		if (!leaf) return;
+		// A leaf whose flip is in flight must stay visible even outside the
+		// buffer window — during rapid consecutive flips the window can move
+		// past leaves that are still mid-animation, and hiding them makes the
+		// turning page vanish and reappear (the flicker of issue #167).
+		const isFlipping = this.activeFlips.has(index) || leaf.isFlipping;
+		const flags: LeafVisibilityFlags = {
+			visible: this.isLeafVisibleInBuffer(index, plan, isFlipping),
+			retainLayout: this.shouldRetainLeafLayout(index, plan, isFlipping),
+			isCoverLeaf: plan.coverLeafIndices.has(index),
+		};
+		// Update both pages of the leaf
+		for (const page of leaf.pages) {
+			if (page) this.applyPageBufferVisibility(page, flags, plan, canPrepareLater);
+		}
+		if (leaf.pages.some(hasVisibleBox) && this.restoreSuspendedLeafGeometry(leaf)) {
+			leaf.applyTransform(leaf.flipPosition);
+		}
+	}
+
+	private isLeafVisibleInBuffer(
+		index: number,
+		plan: BufferVisibilityPlan,
+		isFlipping: boolean,
+	): boolean {
+		const isWithinBuffer = index >= plan.bufferStart && index <= plan.bufferEnd;
+		return (
+			plan.coverLeafIndices.has(index) ||
+			isWithinBuffer ||
+			isFlipping ||
+			this.isRequiredPaper(index, plan)
+		);
+	}
+
+	private isRequiredPaper(index: number, plan: BufferVisibilityPlan): boolean {
+		if (!this.keepPageContentLayout) return false;
+		// A backward fold can expose the preceding leaf beyond the paper buffer.
+		// Its pane is already required below; restore the opaque paper as well so
+		// an unmasked text pane cannot remain inside a transparent ancestor.
+		return plan.requiredContent.has(index * 2) || plan.requiredContent.has(index * 2 + 1);
+	}
+
+	private shouldRetainLeafLayout(
+		index: number,
+		plan: BufferVisibilityPlan,
+		isFlipping: boolean,
+	): boolean {
+		if (!this.keepPageContentLayout) return false;
+		if (plan.coverLeafIndices.has(index) || isFlipping) return true;
+		return Math.abs(index - plan.currentLeafIndex) <= plan.contentBuffer;
+	}
+
+	private applyPageBufferVisibility(
+		page: HTMLElement,
+		flags: LeafVisibilityFlags,
+		plan: BufferVisibilityPlan,
+		canPrepareLater: boolean,
+	): void {
+		const shown = flags.visible || flags.retainLayout;
+		this.applyPageBoxVisibility(page, shown);
+		if (this.keepPageContentLayout) this.maskContent(page, flags.retainLayout && !flags.visible);
+		const scrollport = scrollportChild(page);
+		if (!scrollport) return;
+		this.applyScrollportVisibility(page, scrollport, flags, plan, canPrepareLater);
+	}
+
+	private applyPageBoxVisibility(page: HTMLElement, shown: boolean): void {
+		const display = shown ? "" : "none";
+		if (page.style.display !== display) page.style.display = display;
+		// Skip descendant work even if consumer CSS overrides display.
+		// content-visibility retains the paper box; display:none removes it.
+		const visibility = shown ? "visible" : "hidden";
+		if (page.style.contentVisibility !== visibility) page.style.contentVisibility = visibility;
+	}
+
+	private applyScrollportVisibility(
+		page: HTMLElement,
+		scrollport: HTMLElement,
+		flags: LeafVisibilityFlags,
+		plan: BufferVisibilityPlan,
+		canPrepareLater: boolean,
+	): void {
+		const pageIndex = Number(page.dataset.pageIndex);
+		const contentVisibility = this.scrollportContentVisibility(pageIndex, flags.isCoverLeaf, plan);
+		if (this.keepPageContentLayout) {
+			this.prepareRetainedScrollport(
+				scrollport,
+				pageIndex,
+				contentVisibility,
+				flags,
+				plan,
+				canPrepareLater,
+			);
+			return;
+		}
+		this.preparePlainScrollport(
+			scrollport,
+			pageIndex,
+			contentVisibility,
+			flags,
+			plan,
+			canPrepareLater,
+		);
+	}
+
+	private scrollportContentVisibility(
+		pageIndex: number,
+		isCoverLeaf: boolean,
+		plan: BufferVisibilityPlan,
+	): "visible" | "hidden" {
+		if (this.measuringInitialGeometry) return "hidden";
+		if (isCoverLeaf) return "visible";
+		if (!plan.exposedContent.has(pageIndex)) return "hidden";
+		const firstFace = Math.floor(pageIndex / 2) * 2;
+		return this.isFaceContentRequired(firstFace, plan) ? "visible" : "hidden";
+	}
+
+	private isFaceContentRequired(firstFace: number, plan: BufferVisibilityPlan): boolean {
+		if (this.leavesBuffer !== 0) return true;
+		return plan.requiredContent.has(firstFace) || plan.requiredContent.has(firstFace + 1);
+	}
+
+	private prepareRetainedScrollport(
+		scrollport: HTMLElement,
+		pageIndex: number,
+		contentVisibility: "visible" | "hidden",
+		flags: LeafVisibilityFlags,
+		plan: BufferVisibilityPlan,
+		canPrepareLater: boolean,
+	): void {
+		this.maskContent(scrollport, flags.retainLayout && contentVisibility === "hidden");
+		const hasContent = scrollportHasContent(scrollport);
+		const keepLayout = !this.measuringInitialGeometry && flags.retainLayout && hasContent;
+		if (!keepLayout && contentVisibility === "hidden") {
+			this.hideScrollportContent(scrollport);
+		} else if (
+			this.shouldPrepareScrollportNow(
+				scrollport,
+				pageIndex,
+				flags.isCoverLeaf,
+				plan,
+				canPrepareLater,
 			)
-				include(index);
-			for (const page of exposedContent) include(Math.floor(page / 2));
-			for (const page of requiredContent) include(Math.floor(page / 2));
-			if (this.previousVisibilityLeaves) {
-				// Distant pages remain hidden after the initial pass. Revisit the
-				// previous window to retire it, the new window to expose it, and
-				// any slots the consumer explicitly replaced without reading styles
-				// on every page in a large book.
-				const changed = new Set([...this.previousVisibilityLeaves, ...nextVisibilityLeaves]);
-				for (const index of refreshedLeaves ?? []) {
-					if (Number.isInteger(index) && index >= 0 && index < leavesCount) changed.add(index);
-				}
-				leavesToUpdate = [...changed].sort((left, right) => left - right);
-			}
+		) {
+			this.showScrollportContent(scrollport, hasContent);
+		} else {
+			this.deferScrollportContent(scrollport);
 		}
-		this.pendingContentPreparation.clear();
-		const canPrepareLater =
-			!prepareSynchronously &&
-			this.bufferContentInitialized &&
-			typeof requestAnimationFrame === "function" &&
-			typeof cancelAnimationFrame === "function";
+	}
 
-		for (const i of leavesToUpdate) {
-			const leaf = this.leaves[i];
-			const isWithinBuffer = i >= bufferStart && i <= bufferEnd;
-			const isCoverLeaf = coverLeafIndices.has(i);
-			// A leaf whose flip is in flight must stay visible even outside the
-			// buffer window — during rapid consecutive flips the window can move
-			// past leaves that are still mid-animation, and hiding them makes the
-			// turning page vanish and reappear (the flicker of issue #167).
-			const isFlipping = this.activeFlips.has(i) || leaf.isFlipping;
+	private shouldPrepareScrollportNow(
+		scrollport: HTMLElement,
+		pageIndex: number,
+		isCoverLeaf: boolean,
+		plan: BufferVisibilityPlan,
+		canPrepareLater: boolean,
+	): boolean {
+		if (this.preparedContent.has(scrollport) || !canPrepareLater || isCoverLeaf) return true;
+		return plan.requiredContent.has(pageIndex);
+	}
 
-			// A backward fold can expose the preceding leaf beyond the paper buffer.
-			// Its pane is already required below; restore the opaque paper as well so
-			// an unmasked text pane cannot remain inside a transparent ancestor.
-			const isRequiredPaper =
-				this.keepPageContentLayout &&
-				(requiredContent.has(i * 2) || requiredContent.has(i * 2 + 1));
-			const visible = isCoverLeaf || isWithinBuffer || isFlipping || isRequiredPaper;
-			const retainLayout =
-				this.keepPageContentLayout &&
-				(isCoverLeaf || isFlipping || Math.abs(i - currentLeafIndex) <= contentBuffer);
+	private hideScrollportContent(scrollport: HTMLElement): void {
+		if (scrollport.style.contentVisibility !== "hidden")
+			scrollport.style.contentVisibility = "hidden";
+		this.preparedContent.delete(scrollport);
+	}
 
-			// Update both pages of the leaf
-			for (const page of leaf.pages) {
-				if (page) {
-					const display = visible || retainLayout ? "" : "none";
-					if (page.style.display !== display) page.style.display = display;
-					// Skip descendant work even if consumer CSS overrides display.
-					// content-visibility retains the paper box; display:none removes it.
-					const visibility = visible || retainLayout ? "visible" : "hidden";
-					if (page.style.contentVisibility !== visibility)
-						page.style.contentVisibility = visibility;
-					if (this.keepPageContentLayout) this.maskContent(page, retainLayout && !visible);
-					const scrollport = page.firstElementChild as HTMLElement | null;
-					if (scrollport?.classList.contains("flipbook-page-scrollport")) {
-						const pageIndex = Number(page.dataset.pageIndex);
-						const firstFace = Math.floor(pageIndex / 2) * 2;
-						const contentRequired =
-							this.leavesBuffer !== 0 ||
-							requiredContent.has(firstFace) ||
-							requiredContent.has(firstFace + 1);
-						const contentVisibility =
-							!this.measuringInitialGeometry &&
-							(isCoverLeaf || (exposedContent.has(pageIndex) && contentRequired))
-								? "visible"
-								: "hidden";
-						if (this.keepPageContentLayout) {
-							this.maskContent(scrollport, retainLayout && contentVisibility === "hidden");
-							const content = scrollport.firstElementChild;
-							const hasContent = content?.classList.contains("flipbook-page-content")
-								? content.hasChildNodes()
-								: scrollport.hasChildNodes();
-							const keepLayout = !this.measuringInitialGeometry && retainLayout && hasContent;
-							if (!keepLayout && contentVisibility === "hidden") {
-								if (scrollport.style.contentVisibility !== "hidden")
-									scrollport.style.contentVisibility = "hidden";
-								this.preparedContent.delete(scrollport);
-							} else if (
-								this.preparedContent.has(scrollport) ||
-								!canPrepareLater ||
-								isCoverLeaf ||
-								requiredContent.has(pageIndex)
-							) {
-								if (scrollport.style.contentVisibility !== "visible")
-									scrollport.style.contentVisibility = "visible";
-								if (hasContent) this.preparedContent.add(scrollport);
-							} else {
-								if (scrollport.style.contentVisibility !== "hidden")
-									scrollport.style.contentVisibility = "hidden";
-								this.pendingContentPreparation.add(scrollport);
-							}
-							continue;
-						}
-						if (scrollport.style.contentVisibility !== contentVisibility) {
-							if (
-								canPrepareLater &&
-								contentVisibility === "visible" &&
-								visible &&
-								!isCoverLeaf &&
-								!requiredContent.has(Number(page.dataset.pageIndex))
-							) {
-								this.pendingContentPreparation.add(scrollport);
-							} else {
-								scrollport.style.contentVisibility = contentVisibility;
-							}
-						}
-					}
-				}
-			}
-			if (
-				leaf.pages.some((page) => page && page.style.display !== "none") &&
-				this.restoreSuspendedLeafGeometry(leaf)
-			) {
-				leaf.applyTransform(leaf.flipPosition);
-			}
+	private showScrollportContent(scrollport: HTMLElement, hasContent: boolean): void {
+		if (scrollport.style.contentVisibility !== "visible")
+			scrollport.style.contentVisibility = "visible";
+		if (hasContent) this.preparedContent.add(scrollport);
+	}
+
+	private deferScrollportContent(scrollport: HTMLElement): void {
+		if (scrollport.style.contentVisibility !== "hidden")
+			scrollport.style.contentVisibility = "hidden";
+		this.pendingContentPreparation.add(scrollport);
+	}
+
+	private preparePlainScrollport(
+		scrollport: HTMLElement,
+		pageIndex: number,
+		contentVisibility: "visible" | "hidden",
+		flags: LeafVisibilityFlags,
+		plan: BufferVisibilityPlan,
+		canPrepareLater: boolean,
+	): void {
+		if (scrollport.style.contentVisibility === contentVisibility) return;
+		if (
+			this.shouldDeferPlainScrollport(pageIndex, contentVisibility, flags, plan, canPrepareLater)
+		) {
+			this.pendingContentPreparation.add(scrollport);
+			return;
 		}
-		this.previousVisibilityLeaves = nextVisibilityLeaves;
-		this.bufferContentInitialized = true;
-		this.scheduleContentPreparation();
+		scrollport.style.contentVisibility = contentVisibility;
+	}
+
+	private shouldDeferPlainScrollport(
+		pageIndex: number,
+		contentVisibility: "visible" | "hidden",
+		flags: LeafVisibilityFlags,
+		plan: BufferVisibilityPlan,
+		canPrepareLater: boolean,
+	): boolean {
+		return (
+			canPrepareLater &&
+			contentVisibility === "visible" &&
+			flags.visible &&
+			!flags.isCoverLeaf &&
+			!plan.requiredContent.has(pageIndex)
+		);
 	}
 
 	/** Notify the engine after replacing or materializing the content of page slots. */
@@ -1311,11 +1528,11 @@ class FlipBook {
 		if (!this.keepPageContentLayout || !this.bookElement || pageIndices.length === 0) return;
 		const refreshedLeaves = new Set<number>();
 		for (const index of pageIndices) {
-			const page = this.pageElements[index];
+			const page = this.pageElements.at(index);
 			if (!page) continue;
 			refreshedLeaves.add(Math.floor(index / 2));
-			const scrollport = page.firstElementChild as HTMLElement | null;
-			if (scrollport?.classList.contains("flipbook-page-scrollport")) {
+			const scrollport = scrollportChild(page);
+			if (scrollport) {
 				this.preparedContent.delete(scrollport);
 				if (scrollport.style.contentVisibility !== "hidden")
 					scrollport.style.contentVisibility = "hidden";
