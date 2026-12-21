@@ -71,12 +71,182 @@ describe("covered page preparation", () => {
 		expect(callbacks.size).toBe(0);
 	}
 
+	it("hides buffer-distant paper before measuring initial bookmark geometry", () => {
+		const originalGetComputedStyle = window.getComputedStyle.bind(window);
+		let displayAtBookmarkMeasure: string | undefined;
+		let visibleContentAtBookmarkMeasure: string | undefined;
+		vi.spyOn(window, "getComputedStyle").mockImplementation((element, pseudoElement) => {
+			if (
+				element instanceof HTMLElement &&
+				element.classList.contains("flipbook-bookmarks") &&
+				displayAtBookmarkMeasure === undefined
+			) {
+				displayAtBookmarkMeasure = pages[2].style.display;
+				visibleContentAtBookmarkMeasure = (pages[13].firstElementChild as HTMLElement).style
+					.contentVisibility;
+			}
+			return originalGetComputedStyle(element, pseudoElement);
+		});
+		book = new FlipBook({
+			pagesCount: pages.length,
+			initialTurnedLeaves: [0, 1, 2, 3, 4, 5, 6],
+			leavesBuffer: 1,
+			coverPageIndices: "auto",
+			enableBookmarks: true,
+			enableHistory: false,
+		});
+		book.render(container);
+		expect(displayAtBookmarkMeasure).toBe("none");
+		expect(visibleContentAtBookmarkMeasure).toBe("hidden");
+		expect((pages[13].firstElementChild as HTMLElement).style.contentVisibility).toBe("visible");
+	});
+
 	it("keeps the initial spread and its preparation window ready synchronously", () => {
 		open();
 		for (const index of [0, 12, 13, 14, 15, 16, 23]) {
 			expect(visibility(index)).toBe("visible");
 		}
-		expect(callbacks.size).toBe(0);
+		// The only queued frame is the rendering warmup's first-paint barrier;
+		// every required chapter itself is already prepared synchronously.
+		expect(callbacks.size).toBe(1);
+	});
+
+	it("warms paper rendering with shallow clones without hiding real pages", () => {
+		open();
+		expect(container.querySelector("[data-flipbook-rendering-warmup]")).toBeNull();
+		frame();
+		expect(container.querySelector("[data-flipbook-rendering-warmup]")).toBeNull();
+		frame();
+
+		const clones = Array.from(
+			container.querySelectorAll<HTMLElement>("[data-flipbook-rendering-warmup]"),
+		);
+		expect(clones).toHaveLength(2);
+		for (const clone of clones) {
+			expect(clone.style.opacity).toBe("0.001");
+			expect(clone.classList.contains("page--flipping")).toBe(true);
+			expect(clone.classList.contains("page--folded")).toBe(true);
+			expect(clone.style.clipPath).toContain("polygon");
+		}
+		expect(pages[14].style.opacity).toBe("");
+		expect(pages[15].style.opacity).toBe("");
+
+		frame();
+		frame();
+		frame();
+		frame();
+		expect(container.querySelector("[data-flipbook-rendering-warmup]")).toBeNull();
+	});
+
+	it("warms leaf bookmark surfaces with invisible copies while preserving the real tabs", () => {
+		vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+			const host = this === container;
+			const bookmark = this instanceof HTMLButtonElement && this.classList.contains("flipbook-bookmark");
+			const slot = this.classList.contains("flipbook-bookmark-slot");
+			const rail = this.classList.contains("flipbook-bookmarks__rail");
+			const width = host ? 800 : rail ? 1000 : bookmark ? 220 : slot ? 52 : 100;
+			const height = host ? 600 : rail ? 800 : bookmark || slot ? 24 : 100;
+			const left = host || rail ? 0 : bookmark ? -68 : slot ? 100 : 0;
+			const top = bookmark || slot ? 100 : 0;
+			return {
+				x: left,
+				y: top,
+				left,
+				top,
+				right: left + width,
+				bottom: top + height,
+				width,
+				height,
+				toJSON: () => ({}),
+			} as DOMRect;
+		});
+		book = new FlipBook({
+			pagesCount: pages.length,
+			initialTurnedLeaves: [0, 1, 2, 3, 4, 5, 6],
+			leavesBuffer: 1,
+			coverPageIndices: "auto",
+			enableBookmarks: true,
+			bookmarkProvider: {
+				getBookmarks: () => [{ id: "warm-leaf", pageIndex: 15, label: "warm leaf" }],
+			},
+			enableHistory: false,
+		});
+		book.render(container);
+		const original = container.querySelector<HTMLButtonElement>(".flipbook-bookmark");
+		expect(original).not.toBeNull();
+		frame();
+		frame();
+
+		const dock = container.querySelector<HTMLElement>("[data-flipbook-bookmark-warmup]");
+		const surfaces = Array.from(
+			container.querySelectorAll<HTMLElement>("[data-bookmark-surface]"),
+		);
+		expect(dock).not.toBeNull();
+		expect(surfaces.length).toBeGreaterThan(0);
+		const copy = surfaces[0].querySelector<HTMLButtonElement>(".flipbook-bookmark");
+		expect(copy?.style.opacity).toBe("0.001");
+		expect(copy?.closest(".flipbook-bookmark-slot")).not.toBe(original?.closest(".flipbook-bookmark-slot"));
+		for (const surface of surfaces) expect(surface.style.width).toBe("52px");
+		expect(original?.closest(".flipbook-bookmark-slot")).not.toBeNull();
+
+		frame();
+		frame();
+		frame();
+		frame();
+		expect(container.querySelector("[data-flipbook-bookmark-warmup]")).toBeNull();
+		expect(container.querySelector("[data-bookmark-surface]")).toBeNull();
+		expect(original?.closest(".flipbook-bookmark-slot")).not.toBeNull();
+	});
+
+	it("removes a pending rendering warmup with the reader", () => {
+		open();
+		frame();
+		frame();
+		expect(container.querySelectorAll("[data-flipbook-rendering-warmup]")).toHaveLength(2);
+
+		book?.destroy();
+
+		expect(container.querySelector("[data-flipbook-rendering-warmup]")).toBeNull();
+	});
+
+	it("defers hidden paper geometry and materializes it before the paper is revealed", () => {
+		const reader = open();
+		expect(pages[2].style.display).toBe("none");
+		expect(pages[2].style.width).toBe("");
+		expect(pages[2].style.transform).toBe("");
+
+		reader.jumpToPage(3);
+
+		expect(pages[2].style.display).not.toBe("none");
+		expect(Number.parseFloat(pages[2].style.width)).toBeGreaterThan(0);
+		expect(pages[2].style.transform).not.toBe("");
+	});
+
+	it("prepares covered pages by distance from the current spread", () => {
+		const reader = open("ltr", 1, true);
+		for (const page of pages) {
+			const scrollport = page.firstElementChild as HTMLElement;
+			scrollport.textContent = "";
+		}
+		reader.jumpToPage(17);
+		for (const index of [16, 19, 20]) {
+			const scrollport = pages[index].firstElementChild as HTMLElement;
+			// Writing into the existing scrollport models a late adapter commit.
+			scrollport.textContent = `page ${index}`;
+		}
+		reader.refreshPageContent([16, 19, 20]);
+
+		frame();
+		for (const index of [16, 19, 20]) expect(visibility(index)).toBe("hidden");
+		frame();
+		expect(visibility(19)).toBe("visible");
+		expect(visibility(16)).toBe("hidden");
+		expect(visibility(20)).toBe("hidden");
+		frame();
+		expect(visibility(16)).toBe("visible");
+		expect(visibility(20)).toBe("hidden");
+		frame();
+		expect(visibility(20)).toBe("visible");
 	});
 
 	it("prepares at most one covered page per frame after the current spread can paint", () => {

@@ -164,6 +164,13 @@
   direction: var(--flipbook-page-scroll-direction, ltr);
 }
 
+// Keep the visible reading surface in a stable composited layer. Without this,
+// Chromium first splits that surface out only when a fold starts, rasterizing a
+// full page of text in the same frame that creates the fold's clip surfaces.
+.page.current-page > .flipbook-page-scrollport {
+  will-change: transform;
+}
+
 .flipbook-page-content {
   width: 100%;
   height: 100%;

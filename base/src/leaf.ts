@@ -202,14 +202,18 @@ export class Leaf {
 		this.flipRefCount++;
 		if (this.flipRefCount !== 1) return; // already promoted
 		this.onBeforeFlip?.();
+		this.setFlipPromotion(true);
+	}
+
+	private setFlipPromotion(promoted: boolean): void {
 		// Prepare the paper's moving clip mask alongside its existing layer.
 		// The original content and rigid-cover rendering remain unchanged.
 		const willChange = this.getPaperSize() ? "transform, clip-path" : "transform";
 		for (const page of this.pages) {
 			if (!page) continue;
-			page.style.willChange = willChange;
+			page.style.willChange = promoted ? willChange : "";
 			if (this.bookProperties.snapshotDuringFlip) {
-				page.classList.add("page--flipping");
+				page.classList.toggle("page--flipping", promoted);
 			}
 		}
 	}
@@ -227,14 +231,86 @@ export class Leaf {
 			this.foldOrigin = 0.75;
 			this.foldPointer = this.foldOrigin;
 		}
-		for (const page of this.pages) {
-			if (!page) continue;
-			page.style.willChange = "";
-			if (this.bookProperties.snapshotDuringFlip) {
-				page.classList.remove("page--flipping");
-			}
-		}
+		this.setFlipPromotion(false);
 		if (wasFlipping) this.onAfterFlip?.();
+	}
+
+	/**
+	 * Rasterize both halves of a paper fold at nearly zero opacity, then restore
+	 * the resting pose. Chromium's Graphite backend compiles several large
+	 * pipelines the first time these clip/blend shapes reach the GPU; doing it
+	 * during the initial presentation keeps that one-time cost out of the first
+	 * user-driven turn. Returns a cancellation callback, or undefined when this
+	 * leaf cannot represent the paper-fold rendering path.
+	 */
+	warmPaperRendering(onFinish?: () => void, report = false): (() => void) | undefined {
+		if (this.bookProperties.flipAxis === "vertical" || this.isFlipping) return undefined;
+		const size = this.getPaperSize();
+		if (!size) return undefined;
+		const pages = this.pages.filter((page): page is HTMLElement => page instanceof HTMLElement);
+		if (
+			pages.some(
+				(page) =>
+					page.style.getPropertyPriority("opacity") === "important" || page.style.opacity === "0",
+			)
+		)
+			return undefined;
+
+		const originalOpacity = pages.map((page) => ({
+			page,
+			opacity: page.style.opacity,
+			priority: page.style.getPropertyPriority("opacity"),
+		}));
+		let finished = false;
+		let frame = 0;
+		const finish = () => {
+			if (finished) return;
+			finished = true;
+			for (const { page, opacity, priority } of originalOpacity) {
+				page.style.setProperty("opacity", opacity, priority);
+			}
+			// Once a real drag/animation owns the leaf it also owns its transform
+			// and promotion. The warm pose was invisible, so leaving that path
+			// untouched is both correct and avoids a redundant style write.
+			if (!this.isFlipping) {
+				this.applyTransform(this.flipPosition);
+				this.setFlipPromotion(false);
+			}
+			onFinish?.();
+		};
+		const step = () => {
+			if (finished) return;
+			if (this.isFlipping) {
+				finish();
+				return;
+			}
+			frame++;
+			if (frame === 1) {
+				// The first callback happens before the pose's first paint. Keep it
+				// unchanged so the compositor actually rasterizes this half.
+				scheduleFrame(step);
+				return;
+			}
+			if (frame === 2) {
+				this.applyPaperFold(size.width, size.height, 0.8, undefined, false, report);
+				scheduleFrame(step);
+				return;
+			}
+			if (frame === 3) {
+				// Graphite compilation can drop the first frame carrying the second
+				// pose. Keep that pose alive for another produced frame instead of
+				// letting its deferred raster work be cancelled with the clones.
+				scheduleFrame(step);
+				return;
+			}
+			finish();
+		};
+
+		for (const page of pages) page.style.opacity = "0.001";
+		this.setFlipPromotion(true);
+		this.applyPaperFold(size.width, size.height, 0.2, undefined, false, report);
+		scheduleFrame(step);
+		return finish;
 	}
 
 	async flipToPosition(
@@ -506,6 +582,7 @@ export class Leaf {
 		position: number,
 		manualFold?: PageFold,
 		backwardPreview = false,
+		report = true,
 	): void {
 		const fold =
 			manualFold ??
@@ -567,7 +644,7 @@ export class Leaf {
 				);
 			}
 		}
-		this.reportTransform(width, height, position, fold, backwardPreview);
+		if (report) this.reportTransform(width, height, position, fold, backwardPreview);
 	}
 
 	private applyCreaseShading(

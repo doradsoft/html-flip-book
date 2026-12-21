@@ -41,6 +41,7 @@ interface FlipBookTestableRaw {
 	onDragStart: (event: { center: { x: number }; deltaX?: number; deltaY?: number }) => void;
 	onDragUpdate: (event: { center: { x: number }; deltaX?: number; deltaY?: number }) => void;
 	onDragEnd: (event: { velocityX: number }) => Promise<void>;
+	cancelPaperWarmup: () => void;
 }
 
 /** Backwards-compatible interface for tests using old property names */
@@ -191,6 +192,7 @@ export function getFlipBookInternals(flipBook: FlipBook): FlipBookTestable {
 		onDragStart: raw.onDragStart.bind(flipBook),
 		onDragUpdate: raw.onDragUpdate.bind(flipBook),
 		onDragEnd: raw.onDragEnd.bind(flipBook),
+		cancelPaperWarmup: raw.cancelPaperWarmup.bind(flipBook),
 
 		// Computed properties (removed from FlipBook class)
 		get currentLeaves(): [Leaf | undefined, Leaf | undefined] {

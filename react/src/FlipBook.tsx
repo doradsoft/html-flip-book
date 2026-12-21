@@ -782,8 +782,9 @@ const FlipBookReact = forwardRef<FlipBookHandle, FlipBookProps>(
 
 		// When leavesBuffer is set, only mount content for pages within the buffer (keep .page wrappers for layout).
 		// Use a small margin so content is ready before vanilla shows the leaf (avoids empty flash when flipping).
-		// Cover pages are always mounted — they are cover-sized and sit behind leaf-sized pages,
-		// acting as the physical book boards. Unmounting them would remove the realistic frame effect.
+		// Cover pages stay in the desired mounted set — they are cover-sized and sit behind
+		// leaf-sized pages, acting as the physical book boards. A deep link still defers them
+		// during the first commit when they are outside its visible spread.
 		const desiredPageIndices =
 			leavesBuffer != null && totalPages > 0
 				? (() => {
@@ -813,27 +814,38 @@ const FlipBookReact = forwardRef<FlipBookHandle, FlipBookProps>(
 			keepPageContentLayout &&
 			typeof requestAnimationFrame === "function" &&
 			typeof cancelAnimationFrame === "function";
+		// The first commit must already contain both directions' immediate
+		// turning leaves and underlays. A reader can start a turn in the first
+		// frame after the spread appears; deferring those faces lets their first
+		// raster compete with that turn. The wider handoff window still uses the
+		// staged queue below instead of forcing several distant chapter trees
+		// through style/layout before first paint.
+		const initialStagedPageIndices = new Set<number>();
+		for (let index = currentPageIndex - 2; index <= currentPageIndex + 3; index++) {
+			if (index >= 0 && index < totalPages) initialStagedPageIndices.add(index);
+		}
 		const inflightLeafIndices = Array.from(inflightLeavesRef.current);
 		const requiredForTurn = (index: number) =>
 			(index >= flipBook.currentPageIndex - 2 && index <= flipBook.currentPageIndex + 3) ||
 			inflightLeafIndices.some((leaf) => index >= leaf * 2 - 1 && index <= leaf * 2 + 2);
 		const previousMounted = mountedPageIndicesRef.current;
-		const mountedPageIndices =
-			canStagePages && desiredPageIndices && previousMounted
-				? new Set(
-						Array.from(new Set([...desiredPageIndices, ...previousMounted])).filter(
-							(index) =>
-								(!desiredPageIndices.has(index) &&
-									index !== retiringPageRef.current &&
-									Math.abs(Math.floor(index / 2) - Math.floor(currentPageIndex / 2)) <=
-										(leavesBuffer ?? 0) + bufferMargin + 1) ||
-								(desiredPageIndices.has(index) &&
-									(previousMounted.has(index) ||
-										index === materializingPageRef.current ||
-										requiredForTurn(index))),
-						),
-					)
-				: desiredPageIndices;
+		const mountedPageIndices = (() => {
+			if (!canStagePages || !desiredPageIndices) return desiredPageIndices;
+			if (!previousMounted) return initialStagedPageIndices;
+			return new Set(
+				Array.from(new Set([...desiredPageIndices, ...previousMounted])).filter(
+					(index) =>
+						(!desiredPageIndices.has(index) &&
+							index !== retiringPageRef.current &&
+							Math.abs(Math.floor(index / 2) - Math.floor(currentPageIndex / 2)) <=
+								(leavesBuffer ?? 0) + bufferMargin + 1) ||
+						(desiredPageIndices.has(index) &&
+							(previousMounted.has(index) ||
+								index === materializingPageRef.current ||
+								requiredForTurn(index))),
+				),
+			);
+		})();
 		usePageMountEffect(() => {
 			const previous = mountedPageIndicesRef.current;
 			mountedPageIndicesRef.current = mountedPageIndices;

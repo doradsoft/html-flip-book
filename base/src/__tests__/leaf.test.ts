@@ -59,6 +59,110 @@ describe("Leaf", () => {
 		expect(after).toHaveBeenCalledTimes(1);
 	});
 
+	describe("paper rendering warmup", () => {
+		function paperLeaf() {
+			for (const page of [mockPage1, mockPage2]) {
+				page.style.width = "320px";
+				page.style.height = "480px";
+			}
+			return new Leaf(
+				1,
+				[mockPage1, mockPage2],
+				NOT_FLIPPED,
+				{ ...defaultBookProperties, flipAxis: "horizontal" as const },
+				onTurnedMock,
+			);
+		}
+
+		function captureFrames() {
+			const callbacks: FrameRequestCallback[] = [];
+			vi.mocked(window.requestAnimationFrame).mockImplementation((callback) => {
+				callbacks.push(callback);
+				return callbacks.length;
+			});
+			return () => callbacks.shift()?.(performance.now());
+		}
+
+		it("rasterizes both fold halves nearly invisibly and restores the resting pose", () => {
+			const leaf = paperLeaf();
+			const frame = captureFrames();
+			const transform = vi.fn();
+			const before = vi.fn();
+			leaf.onTransform = transform;
+			leaf.onBeforeFlip = before;
+			mockPage1.style.opacity = "0.4";
+
+			const cancel = leaf.warmPaperRendering();
+
+			expect(cancel).toBeTypeOf("function");
+			for (const page of [mockPage1, mockPage2]) {
+				expect(page.style.opacity).toBe("0.001");
+				expect(page.classList.contains("page--flipping")).toBe(true);
+				expect(page.classList.contains("page--folded")).toBe(true);
+				expect(page.style.clipPath).toContain("polygon");
+			}
+			expect(before).not.toHaveBeenCalled();
+			expect(transform).not.toHaveBeenCalled();
+			const firstClip = mockPage1.style.clipPath;
+
+			frame();
+			expect(mockPage1.style.clipPath).toBe(firstClip);
+			frame();
+			expect(mockPage1.style.clipPath).not.toBe(firstClip);
+			expect(mockPage1.style.opacity).toBe("0.001");
+			frame();
+			expect(mockPage1.style.opacity).toBe("0.001");
+			frame();
+
+			expect(mockPage1.style.opacity).toBe("0.4");
+			expect(mockPage2.style.opacity).toBe("");
+			for (const page of [mockPage1, mockPage2]) {
+				expect(page.classList.contains("page--flipping")).toBe(false);
+				expect(page.classList.contains("page--folded")).toBe(false);
+				expect(page.style.clipPath).toBe("");
+			}
+			expect(transform).toHaveBeenCalledTimes(1);
+			expect(before).not.toHaveBeenCalled();
+		});
+
+		it("cancelling restores opacity and the resting pose before the first frame", () => {
+			const leaf = paperLeaf();
+			captureFrames();
+			mockPage2.style.opacity = "0.25";
+			const cancel = leaf.warmPaperRendering();
+			expect(cancel).toBeTypeOf("function");
+
+			cancel?.();
+
+			expect(mockPage1.style.opacity).toBe("");
+			expect(mockPage2.style.opacity).toBe("0.25");
+			expect(mockPage1.classList.contains("page--folded")).toBe(false);
+			expect(mockPage1.style.clipPath).toBe("");
+		});
+
+		it("skips covers, vertical sheets, active flips, and important opacity masks", () => {
+			const leaf = paperLeaf();
+			leaf.beginFlip();
+			expect(leaf.warmPaperRendering()).toBeUndefined();
+			leaf.endFlip();
+
+			mockPage1.style.setProperty("opacity", "0", "important");
+			expect(leaf.warmPaperRendering()).toBeUndefined();
+			mockPage1.style.removeProperty("opacity");
+
+			const vertical = new Leaf(
+				1,
+				[mockPage1, mockPage2],
+				NOT_FLIPPED,
+				{ ...defaultBookProperties, flipAxis: "vertical" as const },
+				onTurnedMock,
+			);
+			expect(vertical.warmPaperRendering()).toBeUndefined();
+			mockPage2.dataset.isCoverPage = "1";
+			expect(leaf.warmPaperRendering()).toBeUndefined();
+		});
+	});
+
 	describe("constructor", () => {
 		it("keeps stable paper styles untouched while the fold advances", () => {
 			for (const page of [mockPage1, mockPage2]) {

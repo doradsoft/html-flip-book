@@ -53,6 +53,10 @@ describe("retained content layout", () => {
 			enableHistory: false,
 		});
 		book.render(container);
+		// These tests frame-step the content-preparation queue itself. Cancel the
+		// unrelated first-use rendering warmup so it does not consume their exact
+		// frame budget; its own scheduling is covered in the buffer tests.
+		getFlipBookInternals(book).cancelPaperWarmup();
 		return book;
 	}
 

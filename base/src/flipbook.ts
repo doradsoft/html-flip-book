@@ -4,7 +4,7 @@ import "./mouse-mode.scss";
 import Hammer from "hammerjs";
 import { throttle } from "throttle-debounce";
 import type { AspectRatio } from "./aspect-ratio";
-import { BookmarkLayer, type BookmarkProvider } from "./bookmarks";
+import { type BookmarkInsets, BookmarkLayer, type BookmarkProvider } from "./bookmarks";
 import { createDefaultBookmarkProvider } from "./default-bookmarks";
 import { createDefaultHistoryMapper } from "./default-history-mapper";
 import { createDefaultDownloadConfig } from "./download/default-config";
@@ -52,6 +52,14 @@ interface FlipState {
 	cornerY?: number;
 	delta: number;
 	isDuringAutoFlip: boolean;
+}
+
+interface PageSizingGeometry {
+	coverSize: Size;
+	leafSize: Size;
+	insets: BookmarkInsets;
+	containerWidth: number;
+	containerHeight: number;
 }
 
 /**
@@ -112,6 +120,13 @@ class FlipBook {
 		| { event: HammerInput; fromBookmark: boolean; state: FlipState }
 		| undefined;
 	private bufferContentInitialized = false;
+	private measuringInitialGeometry = false;
+	private pageSizingGeometry: PageSizingGeometry | undefined;
+	private readonly suspendedLeafGeometry = new Set<number>();
+	private cancelPaperRenderingWarmup: (() => void) | undefined;
+	private paperRenderingWarmupFrame: number | undefined;
+	private paperRenderingWarmupGeneration = 0;
+	private paperRenderingWarmupScheduled = false;
 	private readonly pendingContentPreparation = new Set<HTMLElement>();
 	private readonly contentPreparationListeners = new Set<() => void>();
 	private readonly contentPreparationHolds = new Set<symbol>();
@@ -477,6 +492,7 @@ class FlipBook {
 
 	/** Keep mouse selection native by stopping the page's down event before Hammer sees it. */
 	private handlePageMouseDown = (event: Event): void => {
+		this.cancelPaperWarmup();
 		this.cancelHoverUpdates();
 		// A swipe may emit no click. A fresh press must not inherit suppression
 		// intended only for the previous gesture's synthetic click.
@@ -704,23 +720,25 @@ class FlipBook {
 
 		const containerWidth = availableWidth;
 		const containerHeight = availableHeight;
+		this.pageSizingGeometry = {
+			coverSize,
+			leafSize,
+			insets: { ...insets },
+			containerWidth,
+			containerHeight,
+		};
 
+		const hiddenLeaves = new Set<number>();
+		for (const leaf of this.leaves) {
+			if (this.isLeafPaperHidden(leaf)) hiddenLeaves.add(leaf.index);
+		}
 		for (const pageElement of this.pageElements) {
-			const isCoverPage = pageElement.dataset.isCoverPage === "1";
-			const pageSize = isCoverPage ? coverSize : leafSize;
-
-			pageElement.style.width = `${pageSize.width}px`;
-			pageElement.style.height = `${pageSize.height}px`;
-			if (isVertical) {
-				pageElement.style.left = `${insets.left + (containerWidth - pageSize.width) / 2}px`;
-				// Sheets hang from the binding: their top edge sits on the binding
-				// line so the spiral visually grips them.
-				pageElement.style.top = `${this.bindingY}px`;
-			} else {
-				pageElement.style[this.isLTR ? "left" : "right"] =
-					`${(this.isLTR ? insets.left : insets.right) + (containerWidth - 2 * pageSize.width) / 2}px`;
-				pageElement.style.top = `${insets.top + (containerHeight - pageSize.height) / 2}px`;
+			const leafIndex = Math.floor(Number(pageElement.dataset.pageIndex) / 2);
+			if (hiddenLeaves.has(leafIndex)) {
+				this.suspendedLeafGeometry.add(leafIndex);
+				continue;
 			}
+			this.sizePageElement(pageElement);
 		}
 		const outerSize =
 			this.getBookmarkProvider()?.attachment === "pinned" &&
@@ -739,8 +757,167 @@ class FlipBook {
 				bookmarkMeasurements,
 			);
 		for (const leaf of this.leaves) {
+			if (hiddenLeaves.has(leaf.index)) continue;
+			this.suspendedLeafGeometry.delete(leaf.index);
 			leaf.applyTransform(leaf.flipPosition);
 		}
+	}
+
+	private isLeafPaperHidden(leaf: Leaf): boolean {
+		return leaf.pages.every((page) => !page || page.style.display === "none");
+	}
+
+	private sizePageElement(pageElement: HTMLElement): void {
+		const geometry = this.pageSizingGeometry;
+		if (!geometry) return;
+		const isCoverPage = pageElement.dataset.isCoverPage === "1";
+		const pageSize = isCoverPage ? geometry.coverSize : geometry.leafSize;
+		const { insets, containerWidth, containerHeight } = geometry;
+
+		pageElement.style.width = `${pageSize.width}px`;
+		pageElement.style.height = `${pageSize.height}px`;
+		if (this.isVertical) {
+			pageElement.style.left = `${insets.left + (containerWidth - pageSize.width) / 2}px`;
+			// Sheets hang from the binding: their top edge sits on the binding
+			// line so the spiral visually grips them.
+			pageElement.style.top = `${this.bindingY}px`;
+		} else {
+			pageElement.style[this.isLTR ? "left" : "right"] =
+				`${(this.isLTR ? insets.left : insets.right) + (containerWidth - 2 * pageSize.width) / 2}px`;
+			pageElement.style.top = `${insets.top + (containerHeight - pageSize.height) / 2}px`;
+		}
+	}
+
+	private restoreSuspendedLeafGeometry(leaf: Leaf): boolean {
+		if (!this.suspendedLeafGeometry.has(leaf.index) || !this.pageSizingGeometry) return false;
+		for (const page of leaf.pages) {
+			if (page) this.sizePageElement(page);
+		}
+		this.suspendedLeafGeometry.delete(leaf.index);
+		return true;
+	}
+
+	private warmLeafRendering(leaf: Leaf): (() => void) | undefined {
+		if (!this.bookElement || !leaf.pages[0] || !leaf.pages[1]) return undefined;
+		const clones = leaf.pages.map((page) => {
+			const clone = page?.cloneNode(false);
+			if (!(clone instanceof HTMLElement)) return undefined;
+			// A shallow clone carries the exact paper geometry, classes and shading
+			// layers without duplicating a chapter or making its real pages transparent.
+			clone.removeAttribute("id");
+			clone.style.removeProperty("opacity");
+			clone.style.display = "";
+			clone.style.contentVisibility = "visible";
+			clone.style.pointerEvents = "none";
+			clone.setAttribute("aria-hidden", "true");
+			clone.setAttribute("inert", "");
+			clone.dataset.flipbookRenderingWarmup = "";
+			// Keep the engine's two-node pane structure and one shaped glyph. The
+			// compositor then sees the same layer kinds as a chapter without
+			// paying to clone or lay out that chapter.
+			const scrollport = clone.ownerDocument.createElement("div");
+			scrollport.className = "flipbook-page-scrollport";
+			scrollport.style.contentVisibility = "visible";
+			const content = clone.ownerDocument.createElement("div");
+			content.className = "flipbook-page-content";
+			content.dir =
+				page?.querySelector<HTMLElement>(
+					":scope > .flipbook-page-scrollport > .flipbook-page-content",
+				)?.dir ||
+				page?.dataset.readingDirection ||
+				"";
+			content.textContent = "א";
+			scrollport.append(content);
+			clone.append(scrollport);
+			return clone;
+		});
+		const [front, back] = clones;
+		if (!front || !back) return undefined;
+		this.bookElement.append(front, back);
+		let removed = false;
+		const removeClones = () => {
+			if (removed) return;
+			removed = true;
+			front.remove();
+			back.remove();
+		};
+		const warmLeaf = new Leaf(
+			leaf.index,
+			[front, back],
+			leaf.isTurned,
+			{
+				isLTR: this.isLTR,
+				flipAxis: this.flipAxis,
+				leavesCount: this.leaves.length,
+				pagesCount: this.pagesCount,
+				pageShadow: this.pageShadow,
+				snapshotDuringFlip: this.snapshotDuringFlip,
+			},
+			() => undefined,
+		);
+		warmLeaf.onTransform = this.bookmarksEnabled
+			? (frame) => this.bookmarkLayer?.updateLeafRenderingWarmup(leaf.index, frame, front)
+			: undefined;
+		const finishWarmup = warmLeaf.warmPaperRendering(() => {
+			this.bookmarkLayer?.finishLeafRenderingWarmup(leaf.index);
+			removeClones();
+		}, this.bookmarksEnabled);
+		if (!finishWarmup) {
+			this.bookmarkLayer?.finishLeafRenderingWarmup(leaf.index);
+			removeClones();
+			return undefined;
+		}
+		return () => {
+			finishWarmup();
+			removeClones();
+		};
+	}
+
+	private schedulePaperRenderingWarmup(): void {
+		if (
+			this.paperRenderingWarmupScheduled ||
+			typeof requestAnimationFrame !== "function" ||
+			typeof cancelAnimationFrame !== "function"
+		)
+			return;
+		this.paperRenderingWarmupScheduled = true;
+		const generation = ++this.paperRenderingWarmupGeneration;
+		// Let the resting spread paint once before asking Graphite for its
+		// first-use paper pipelines. The compile can still finish long before a
+		// reader reaches the turn control, without becoming part of first paint.
+		this.paperRenderingWarmupFrame = requestAnimationFrame(() => {
+			this.paperRenderingWarmupFrame = requestAnimationFrame(() => {
+				this.paperRenderingWarmupFrame = undefined;
+				if (generation !== this.paperRenderingWarmupGeneration || !this.bookElement) return;
+				const currentLeafIndex = Math.floor((this.currentPageIndex + 1) / 2);
+				const candidateIndices = [
+					currentLeafIndex,
+					currentLeafIndex + 1,
+					currentLeafIndex - 1,
+					currentLeafIndex + 2,
+					currentLeafIndex - 2,
+				];
+				for (const index of candidateIndices) {
+					const leaf = this.leaves[index];
+					if (!leaf || this.isLeafPaperHidden(leaf)) continue;
+					const cancel = this.warmLeafRendering(leaf);
+					if (cancel) {
+						this.cancelPaperRenderingWarmup = cancel;
+						return;
+					}
+				}
+			});
+		});
+	}
+
+	private cancelPaperWarmup(): void {
+		this.paperRenderingWarmupGeneration++;
+		if (this.paperRenderingWarmupFrame !== undefined) {
+			cancelAnimationFrame(this.paperRenderingWarmupFrame);
+			this.paperRenderingWarmupFrame = undefined;
+		}
+		this.cancelPaperRenderingWarmup?.();
+		this.cancelPaperRenderingWarmup = undefined;
 	}
 
 	private configurePageScrollport(
@@ -776,6 +953,7 @@ class FlipBook {
 		this.contentPreparationHolds.clear();
 		this.cancelContentPreparation();
 		this.unwatchPreparationInput();
+		this.cancelPaperWarmup();
 		this.restoreContentMasks();
 		this.preparedContent = new WeakSet();
 		this.bufferContentInitialized = false;
@@ -917,10 +1095,6 @@ class FlipBook {
 		this.bookmarkLayer.setMouseMode(this.mouseMode);
 		this.bookmarkLayer.setProvider(this.getBookmarkProvider());
 
-		// Compute and apply sizes (also called on resize).
-		// Must run after dataset.isCoverPage is set so covers get coverSize.
-		this.recalculateSizes();
-
 		this.pageElements.forEach((pageElement, pageIndex) => {
 			const leafIndex = Math.floor(pageIndex / 2);
 
@@ -967,18 +1141,29 @@ class FlipBook {
 			} else {
 				// Even page (back side of leaf) — attach to the leaf created above.
 				this.leaves[leafIndex].pages[1] = pageElement;
-
-				// Both pages of the leaf are now available.
-				// Use applyTransform to set the correct initial transform — this ensures
-				// the transforms exactly match what applyTransform produces during flips.
-				// Previously, hardcoded transforms used rotateY(±180deg) for turned pages,
-				// which made them invisible due to backface-visibility: hidden.
-				const initialPosition = isInitiallyTurned ? 1 : 0;
-				this.leaves[leafIndex].applyTransform(initialPosition);
 			}
 		});
 
 		this.observeBookmarkLeaves();
+		// Hide buffer-distant paper before the first layout read. A large book
+		// otherwise pays style/layout for every leaf only to hide most of them
+		// immediately afterwards. The sizing pass below applies each leaf's
+		// initial transform after it writes the page dimensions those transforms
+		// read, so no separate transform initialization is needed here. Keep even
+		// the visible panes' contents skipped while reading the container: laying
+		// chapters out at unspecified page dimensions would be thrown away by the
+		// dimension writes below. The reconciliation pass after sizing exposes
+		// them in the same synchronous render, before any paint.
+		this.measuringInitialGeometry = true;
+		try {
+			this.updateLeavesBufferVisibility();
+			// Compute and apply sizes (also called on resize).
+			// Must run after dataset.isCoverPage is set so covers get coverSize.
+			this.recalculateSizes();
+		} finally {
+			this.measuringInitialGeometry = false;
+		}
+		this.updateLeavesBufferVisibility(undefined, true);
 
 		// Observe container size changes and re-layout automatically.
 		if (typeof ResizeObserver !== "undefined") {
@@ -1017,10 +1202,12 @@ class FlipBook {
 			this.handleClickAfterDrag as EventListener,
 			true, // capture phase — intercept before the click reaches any child
 		);
-		// Apply initial leaves buffer visibility
+		// Reconcile the initial pass now that covered-pane preparation can be
+		// deferred instead of hiding every nonessential pane synchronously.
 		this.updateLeavesBufferVisibility();
 		if (debug) this.fillDebugBar();
 		this.syncVerticalAccessibility();
+		this.schedulePaperRenderingWarmup();
 
 		// History: adopt the deep-linked page, then initial replaceState and popstate listener
 		if (typeof window !== "undefined" && this.historyMapper) {
@@ -1049,7 +1236,10 @@ class FlipBook {
 	 * Update visibility of leaves based on the buffer setting.
 	 * Leaves outside the buffer range are hidden for performance.
 	 */
-	private updateLeavesBufferVisibility(refreshedLeaves?: ReadonlySet<number>): void {
+	private updateLeavesBufferVisibility(
+		refreshedLeaves?: ReadonlySet<number>,
+		prepareSynchronously = false,
+	): void {
 		if (this.leavesBuffer === undefined) {
 			return; // No buffer - all leaves stay visible
 		}
@@ -1130,8 +1320,8 @@ class FlipBook {
 			if (this.previousVisibilityLeaves) {
 				// Distant pages remain hidden after the initial pass. Revisit the
 				// previous window to retire it, the new window to expose it, and
-				// any slots the consumer explicitly replaced. Preserve preparation
-				// order without reading styles on every page in a large book.
+				// any slots the consumer explicitly replaced without reading styles
+				// on every page in a large book.
 				const changed = new Set([...this.previousVisibilityLeaves, ...nextVisibilityLeaves]);
 				for (const index of refreshedLeaves ?? []) {
 					if (Number.isInteger(index) && index >= 0 && index < leavesCount) changed.add(index);
@@ -1141,6 +1331,7 @@ class FlipBook {
 		}
 		this.pendingContentPreparation.clear();
 		const canPrepareLater =
+			!prepareSynchronously &&
 			this.bufferContentInitialized &&
 			typeof requestAnimationFrame === "function" &&
 			typeof cancelAnimationFrame === "function";
@@ -1186,7 +1377,8 @@ class FlipBook {
 							requiredContent.has(firstFace) ||
 							requiredContent.has(firstFace + 1);
 						const contentVisibility =
-							isCoverLeaf || (exposedContent.has(pageIndex) && contentRequired)
+							!this.measuringInitialGeometry &&
+							(isCoverLeaf || (exposedContent.has(pageIndex) && contentRequired))
 								? "visible"
 								: "hidden";
 						if (this.keepPageContentLayout) {
@@ -1195,7 +1387,7 @@ class FlipBook {
 							const hasContent = content?.classList.contains("flipbook-page-content")
 								? content.hasChildNodes()
 								: scrollport.hasChildNodes();
-							const keepLayout = retainLayout && hasContent;
+							const keepLayout = !this.measuringInitialGeometry && retainLayout && hasContent;
 							if (!keepLayout && contentVisibility === "hidden") {
 								if (scrollport.style.contentVisibility !== "hidden")
 									scrollport.style.contentVisibility = "hidden";
@@ -1231,6 +1423,12 @@ class FlipBook {
 						}
 					}
 				}
+			}
+			if (
+				leaf.pages.some((page) => page && page.style.display !== "none") &&
+				this.restoreSuspendedLeafGeometry(leaf)
+			) {
+				leaf.applyTransform(leaf.flipPosition);
 			}
 		}
 		this.previousVisibilityLeaves = nextVisibilityLeaves;
@@ -1378,6 +1576,21 @@ class FlipBook {
 		this.finishContentPreparation();
 	}
 
+	private compareContentPreparation(left: HTMLElement, right: HTMLElement): number {
+		const pageIndex = (content: HTMLElement) => {
+			const index = Number(content.parentElement?.dataset.pageIndex);
+			return Number.isFinite(index) ? index : Number.POSITIVE_INFINITY;
+		};
+		const visible = this.prevVisiblePageIndices ?? [this.currentPageIndex];
+		const center = visible.reduce((sum, index) => sum + index, 0) / visible.length;
+		const leftIndex = pageIndex(left);
+		const rightIndex = pageIndex(right);
+		const distance = Math.abs(leftIndex - center) - Math.abs(rightIndex - center);
+		// Reading usually continues forward. At an equal distance prepare that
+		// side first while the backward face follows on the next frame.
+		return distance || rightIndex - leftIndex;
+	}
+
 	private scheduleContentPreparation(): void {
 		if (this.contentPreparationHolds.size > 0) return;
 		if (this.pendingContentPreparation.size === 0) {
@@ -1402,7 +1615,9 @@ class FlipBook {
 				this.contentPreparationHolds.size > 0
 			)
 				return;
-			const content = this.pendingContentPreparation.values().next().value;
+			const content = Array.from(this.pendingContentPreparation).sort((left, right) =>
+				this.compareContentPreparation(left, right),
+			)[0];
 			if (content) {
 				this.pendingContentPreparation.delete(content);
 				if (content.isConnected) {
@@ -1494,6 +1709,7 @@ class FlipBook {
 	}
 
 	private onDragStart(event: HammerInput, fromBookmark = false) {
+		this.cancelPaperWarmup();
 		this.cancelHoverUpdates();
 		if (fromBookmark) this.gestureStartedInNoFlipZone = false;
 		const isTouch = event.pointerType === "touch" || event.srcEvent?.type.startsWith("touch");
@@ -2029,6 +2245,7 @@ class FlipBook {
 	};
 
 	private applyHoverPreview(leaf: Leaf, hoverStrength: number, originY: number): void {
+		this.cancelPaperWarmup();
 		if (this.hoveredLeaf && this.hoveredLeaf !== leaf) {
 			this.hoveredLeaf.setHoverShadow(0);
 		}
@@ -2163,6 +2380,7 @@ class FlipBook {
 	 * @returns Promise that resolves when the flip animation completes
 	 */
 	async flipNext(): Promise<void> {
+		this.cancelPaperWarmup();
 		// Block if there's an active auto-flip in the opposite direction
 		if (this.hasActiveAutoFlipInDirection(FlipDirection.Backward)) {
 			return;
@@ -2202,6 +2420,7 @@ class FlipBook {
 	 * @returns Promise that resolves when the flip animation completes
 	 */
 	async flipPrev(): Promise<void> {
+		this.cancelPaperWarmup();
 		// Block if there's an active auto-flip in the opposite direction
 		if (this.hasActiveAutoFlipInDirection(FlipDirection.Forward)) {
 			return;
@@ -2276,6 +2495,7 @@ class FlipBook {
 	 * @param pageIndex - The target page index (0-based)
 	 */
 	jumpToPage(pageIndex: number): void {
+		this.cancelPaperWarmup();
 		const previousPageIndex = this.currentPageIndex;
 		if (pageIndex < 0 || pageIndex >= this.pagesCount) {
 			console.warn(
@@ -2378,6 +2598,14 @@ class FlipBook {
 	 * Used for instant positioning (jumpToPage).
 	 */
 	private applyLeafTransform(leaf: Leaf, position: number): void {
+		if (this.isLeafPaperHidden(leaf)) {
+			// A jump can cross paper that is still outside the bounded visibility
+			// window. Its dimensions and resting transform are materialized if the
+			// visibility pass below reveals it, not while it cannot paint.
+			this.suspendedLeafGeometry.add(leaf.index);
+			return;
+		}
+		this.restoreSuspendedLeafGeometry(leaf);
 		leaf.applyTransform(position);
 	}
 
@@ -2391,6 +2619,7 @@ class FlipBook {
 		this.contentPreparationHolds.clear();
 		this.cancelContentPreparation();
 		this.unwatchPreparationInput();
+		this.cancelPaperWarmup();
 		this.restoreContentMasks();
 		this.preparedContent = new WeakSet();
 		this.bufferContentInitialized = false;

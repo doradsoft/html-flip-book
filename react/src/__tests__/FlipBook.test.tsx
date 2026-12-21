@@ -413,6 +413,39 @@ describe("FlipBook React Component", () => {
 		}
 	});
 
+	it("mounts the initial turn handoff before staging its wider neighborhood", () => {
+		const queue = mockPageFrames();
+		const rendered = render(
+			<FlipBook
+				pages={Array.from({ length: 30 }, (_, index) => `Startup ${index}`)}
+				leavesBuffer={0}
+				keepPageContentLayout
+				initialTurnedLeaves={[0, 1, 2, 3, 4, 5]}
+			/>,
+		);
+		try {
+			const engine = mocked.instances[0];
+			for (const index of [9, 10, 11, 12, 13, 14]) {
+				expect(screen.getByText(`Startup ${index}`)).toBeTruthy();
+			}
+			expect(screen.queryByText("Startup 8")).toBeNull();
+			expect(screen.queryByText("Startup 15")).toBeNull();
+			expect(screen.queryByText("Startup 0")).toBeNull();
+
+			engine.currentPageIndex = 11;
+			queue.step();
+			queue.step();
+			expect(screen.getByText("Startup 15")).toBeTruthy();
+			expect(screen.queryByText("Startup 8")).toBeNull();
+			queue.step();
+			queue.step();
+			expect(screen.getByText("Startup 8")).toBeTruthy();
+		} finally {
+			rendered.unmount();
+			queue.restore();
+		}
+	});
+
 	it("prepares newly committed slots without invalidating unchanged chapters", () => {
 		const queue = mockPageFrames();
 		const frames = queue.frames;
@@ -431,6 +464,10 @@ describe("FlipBook React Component", () => {
 			engine.refreshPageContent.mockImplementation((indices: number[]) => {
 				for (const index of indices) expect(screen.getByText(`Prepared ${index}`)).toBeTruthy();
 			});
+			// Finish the initial spread's staged neighbors first; this test's
+			// fixed commit budget measures the later jump, not startup expansion.
+			for (let frame = 0; frame < 6; frame++) commitPage();
+			engine.refreshPageContent.mockClear();
 			engine.currentPageIndex = 13;
 			act(() => (engine.options.onPageChanged as (index: number) => void)(13));
 			// Both current faces and their underlays are synchronous after a jump.

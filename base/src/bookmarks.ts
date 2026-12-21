@@ -90,6 +90,17 @@ interface BookmarkItem {
 	click: (event: MouseEvent) => void;
 }
 
+interface BookmarkRenderingWarmupEntry {
+	clone: HTMLButtonElement;
+	dock: HTMLDivElement;
+	faces?: BookmarkMotionFaces;
+}
+
+interface BookmarkRenderingWarmup {
+	motion: BookmarkMotion;
+	entries: Map<string, BookmarkRenderingWarmupEntry>;
+}
+
 const EDGES: readonly Edge[] = ["top", "right", "bottom", "left"];
 const DEFAULT_DEPTH = 28;
 
@@ -111,6 +122,7 @@ export class BookmarkLayer {
 	private readonly storage: HTMLDivElement;
 	private readonly preview: BookmarkPreview;
 	private readonly motion: BookmarkMotion;
+	private readonly renderingWarmups = new Map<number, BookmarkRenderingWarmup>();
 	private readonly leafFrames = new Map<number, { frame: BookmarkLeafFrame; page: HTMLElement }>();
 	private provider: BookmarkProvider | undefined;
 	private bounds: BookmarkBounds | undefined;
@@ -198,6 +210,7 @@ export class BookmarkLayer {
 			active.dataset.previewOpen === "true" &&
 			active.matches(":focus-visible");
 		this.restoreTabStops();
+		this.finishLeafRenderingWarmup();
 		this.motion.restoreAll();
 		this.preview.close();
 		const provider = this.provider;
@@ -529,6 +542,150 @@ export class BookmarkLayer {
 		};
 	}
 
+	private createRenderingWarmupEntry(
+		button: HTMLButtonElement,
+	): BookmarkRenderingWarmupEntry | undefined {
+		const box = button.getBoundingClientRect();
+		if (box.width <= 0 || box.height <= 0) return undefined;
+		const hostBox = this.host.getBoundingClientRect();
+		const scaleX = this.host.clientWidth > 0 ? hostBox.width / this.host.clientWidth || 1 : 1;
+		const scaleY = this.host.clientHeight > 0 ? hostBox.height / this.host.clientHeight || 1 : 1;
+		const document = this.host.ownerDocument;
+		const dock = document.createElement("div");
+		dock.setAttribute("data-flipbook-bookmark-warmup", "");
+		dock.setAttribute("aria-hidden", "true");
+		dock.inert = true;
+		dock.style.cssText =
+			"position:absolute;left:0;top:0;width:0;height:0;margin:0;padding:0;border:0;pointer-events:none;";
+		const clone = button.cloneNode(true) as HTMLButtonElement;
+		for (const element of [clone, ...clone.querySelectorAll<HTMLElement>("[id]")])
+			element.removeAttribute("id");
+		clone.style.position = "absolute";
+		clone.style.width = `${box.width / scaleX}px`;
+		clone.style.height = `${box.height / scaleY}px`;
+		clone.style.right = "auto";
+		clone.style.bottom = "auto";
+		clone.style.margin = "0px";
+		clone.style.flex = "0 0 auto";
+		clone.style.boxSizing = "border-box";
+		clone.style.transform = "none";
+		// The copy is present solely so Graphite sees the moving surface's real
+		// material. Its original tab remains visible and interactive underneath.
+		clone.style.opacity = "0.001";
+		clone.style.pointerEvents = "none";
+		clone.setAttribute("aria-hidden", "true");
+		clone.inert = true;
+		clone.tabIndex = -1;
+
+		const slot = button.closest<HTMLElement>(".flipbook-bookmark-slot");
+		if (!slot) {
+			clone.style.left = `${(box.left - hostBox.left) / scaleX - this.host.clientLeft}px`;
+			clone.style.top = `${(box.top - hostBox.top) / scaleY - this.host.clientTop}px`;
+			dock.append(clone);
+		} else {
+			// BookmarkMotion clips the moving material to the intersection of its
+			// slot, optional leaf group, and rail. A bare button copy would use the
+			// full hidden strip instead, warming differently sized clip surfaces.
+			const right = (rect: DOMRect) => rect.right;
+			const bottom = (rect: DOMRect) => rect.bottom;
+			let left = box.left;
+			let top = box.top;
+			let visibleRight = right(box);
+			let visibleBottom = bottom(box);
+			for (const ancestor of [
+				slot,
+				slot.closest<HTMLElement>(".flipbook-bookmarks__leaf-rail"),
+				slot.closest<HTMLElement>(".flipbook-bookmarks__rail"),
+			]) {
+				if (!ancestor) continue;
+				const rect = ancestor.getBoundingClientRect();
+				left = Math.max(left, rect.left);
+				top = Math.max(top, rect.top);
+				visibleRight = Math.min(visibleRight, right(rect));
+				visibleBottom = Math.min(visibleBottom, bottom(rect));
+			}
+			const visibleWidth = Math.max(0, visibleRight - left);
+			const visibleHeight = Math.max(0, visibleBottom - top);
+			if (visibleWidth <= 0 || visibleHeight <= 0) return undefined;
+			const clip = slot.cloneNode(false) as HTMLElement;
+			clip.removeAttribute("id");
+			clip.style.position = "absolute";
+			clip.style.left = `${(left - hostBox.left) / scaleX - this.host.clientLeft}px`;
+			clip.style.top = `${(top - hostBox.top) / scaleY - this.host.clientTop}px`;
+			clip.style.width = `${visibleWidth / scaleX}px`;
+			clip.style.height = `${visibleHeight / scaleY}px`;
+			clip.style.right = "auto";
+			clip.style.bottom = "auto";
+			clip.style.margin = "0px";
+			clip.style.flex = "0 0 auto";
+			clip.style.transform = "none";
+			clip.style.overflow = "hidden";
+			clip.style.pointerEvents = "none";
+			clip.setAttribute("aria-hidden", "true");
+			clip.inert = true;
+			clone.style.left = `${(box.left - left) / scaleX}px`;
+			clone.style.top = `${(box.top - top) / scaleY}px`;
+			clip.append(clone);
+			dock.append(clip);
+		}
+		this.host.append(dock);
+		return { clone, dock };
+	}
+
+	/** Move invisible copies of a leaf's tabs through the same companion-surface path as a real turn. */
+	updateLeafRenderingWarmup(index: number, frame: BookmarkLeafFrame, page: HTMLElement): void {
+		if (this.destroyed || this.provider?.attachment === "pinned") return;
+		const items = this.itemsByLeaf.get(index);
+		if (!items?.length) return;
+		let warmup = this.renderingWarmups.get(index);
+		if (!warmup) {
+			warmup = {
+				motion: new BookmarkMotion(this.host, () => this.hostWidth ?? this.host.clientWidth),
+				entries: new Map(),
+			};
+			this.renderingWarmups.set(index, warmup);
+		}
+		for (const item of items) {
+			if (item.button.hidden) continue;
+			let entry = warmup.entries.get(item.leaf.id);
+			if (!entry) {
+				entry = this.createRenderingWarmupEntry(item.button);
+				if (!entry) continue;
+				warmup.entries.set(item.leaf.id, entry);
+			}
+			if (!entry.faces) {
+				const faces = this.motionFaces(item, this.getContext());
+				if (faces.reverse) {
+					const reverse = faces.reverse.cloneNode(true) as HTMLElement;
+					for (const element of [reverse, ...reverse.querySelectorAll<HTMLElement>("[id]")])
+						element.removeAttribute("id");
+					entry.dock.append(reverse);
+					faces.reverse = reverse;
+				}
+				entry.faces = faces;
+			}
+			warmup.motion.sync(
+				{ id: item.leaf.id, pageIndex: index * 2 },
+				entry.clone,
+				frame,
+				page,
+				this.provider?.className,
+				entry.faces,
+			);
+		}
+	}
+
+	finishLeafRenderingWarmup(index?: number): void {
+		const indices = index === undefined ? [...this.renderingWarmups.keys()] : [index];
+		for (const leafIndex of indices) {
+			const warmup = this.renderingWarmups.get(leafIndex);
+			if (!warmup) continue;
+			warmup.motion.restoreAll();
+			for (const entry of warmup.entries.values()) entry.dock.remove();
+			this.renderingWarmups.delete(leafIndex);
+		}
+	}
+
 	/** Capture only the moving leaf's tabs while the resting layout is clean. */
 	prepareLeaf(index: number, frame: BookmarkLeafFrame, page: HTMLElement): void {
 		if (this.provider?.attachment === "pinned") return;
@@ -581,6 +738,7 @@ export class BookmarkLayer {
 
 	destroy(): void {
 		this.restoreTabStops();
+		this.finishLeafRenderingWarmup();
 		this.preview.destroy();
 		this.motion.destroy();
 		for (const item of this.items.values()) {
@@ -903,6 +1061,11 @@ export class BookmarkLayer {
 			view.getComputedStyle(this.element).getPropertyValue(property) ||
 			view.getComputedStyle(this.host).getPropertyValue(property);
 		if (/^\s*\d+(\.\d+)?(px)?\s*$/.test(raw)) return Number.parseFloat(raw);
+		// The fallback already matches the stylesheet's default for this
+		// orientation. Resolving it through the hidden measurement element would
+		// force a full layout before the book's dimensions are written; only a
+		// consumer-supplied non-pixel value needs that conversion.
+		if (!raw.trim()) return fallback;
 		const resolved = Number.parseFloat(view.getComputedStyle(this.depthMeasure)[dimension]);
 		return Number.isFinite(resolved) && resolved >= 0 ? resolved : fallback;
 	}
