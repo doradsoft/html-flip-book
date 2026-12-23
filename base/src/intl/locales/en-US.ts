@@ -13,6 +13,7 @@ const enUS = {
 		"toolbarItem.download.to": "To",
 		"toolbarItem.download.download": "Download",
 		"toolbarItem.download.error": "Download failed — try again",
+		"toolbarItem.download.invalidRange": "Invalid range: the start is after the end.",
 		"command.downloadEntireBook": "Download entire book",
 		"command.jumpToToc": "Table of contents",
 		"command.jumpToFirstPage": "First page",

@@ -115,6 +115,11 @@ const DownloadDropdown: React.FC<DownloadDropdownProps> = ({
 	const hasRange = Boolean(downloadConfig?.onDownloadPageRange);
 	const showDropdown = hasSefer || hasRange;
 
+	// A reversed range must not silently swap endpoints: block the action and
+	// explain why, keeping both selectors editable so the user can correct it.
+	const rangeErrorId = "flipbook-download-range-error";
+	const rangeReversed = downloadMode === "range" && fromIndex > toIndex;
+
 	// Pre-compute primitive values from the memoised list so the effect deps stay stable
 	const firstSelectablePage = selectablePages[0]?.pageIndex ?? 0;
 	const lastSelectablePage = selectablePages[selectablePages.length - 1]?.pageIndex ?? 0;
@@ -239,7 +244,7 @@ const DownloadDropdown: React.FC<DownloadDropdownProps> = ({
 	const runRangeDownload = useCallback(
 		async (from: number, to: number) => {
 			const config = flipBookRef.current?.getDownloadConfig?.();
-			if (!config?.onDownloadPageRange) return;
+			if (!config?.onDownloadPageRange || from > to) return;
 			const pages: number[] = [];
 			const semanticPages: SemanticPageInfo[] = [];
 			for (let i = from; i <= to; i++) {
@@ -345,6 +350,8 @@ const DownloadDropdown: React.FC<DownloadDropdownProps> = ({
 									value={fromIndex}
 									onChange={(e) => setFromIndex(Number(e.target.value))}
 									className="flipbook-toolbar-download-range-select"
+									aria-invalid={rangeReversed}
+									aria-describedby={rangeReversed ? rangeErrorId : undefined}
 								>
 									{selectablePages.map((p) => (
 										<option key={p.pageIndex} value={p.pageIndex}>
@@ -359,6 +366,8 @@ const DownloadDropdown: React.FC<DownloadDropdownProps> = ({
 									value={toIndex}
 									onChange={(e) => setToIndex(Number(e.target.value))}
 									className="flipbook-toolbar-download-range-select"
+									aria-invalid={rangeReversed}
+									aria-describedby={rangeReversed ? rangeErrorId : undefined}
 								>
 									{selectablePages.map((p) => (
 										<option key={p.pageIndex} value={p.pageIndex}>
@@ -367,6 +376,11 @@ const DownloadDropdown: React.FC<DownloadDropdownProps> = ({
 									))}
 								</select>
 							</label>
+							{rangeReversed && (
+								<p id={rangeErrorId} role="alert" className="flipbook-toolbar-download-error">
+									{t("toolbarItem.download.invalidRange", locale)}
+								</p>
+							)}
 						</div>
 					)}
 					{error && (
@@ -382,15 +396,16 @@ const DownloadDropdown: React.FC<DownloadDropdownProps> = ({
 							if (downloadMode === "entire") {
 								void handleEntireBook();
 							} else {
+								if (rangeReversed) return;
 								const total = flipBookRef.current?.getTotalPages?.() ?? totalPages;
-								const from = Math.min(fromIndex, toIndex);
-								let to = Math.max(fromIndex, toIndex);
+								let to = toIndex;
 								if (total > 0 && to >= total) to = total - 1;
-								if (to < from) return;
-								void runRangeDownload(from, to);
+								if (to < fromIndex) return;
+								void runRangeDownload(fromIndex, to);
 							}
 						}}
-						disabled={loading !== null}
+						disabled={loading !== null || rangeReversed}
+						aria-describedby={rangeReversed ? rangeErrorId : undefined}
 					>
 						{loading === "sefer"
 							? "…"

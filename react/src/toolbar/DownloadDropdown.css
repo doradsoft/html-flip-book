@@ -129,6 +129,10 @@
 	background: #fff;
 }
 
+.flipbook-toolbar-download-range-select[aria-invalid="true"] {
+	border-color: rgba(255, 122, 122, 0.7);
+}
+
 /* ── Recoverable error line ── */
 .flipbook-toolbar-download-error {
 	margin: 8px 8px 0;
