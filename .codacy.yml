@@ -1,0 +1,20 @@
+# Codacy Configuration
+# https://docs.codacy.com/repositories-configure/codacy-configuration-file/
+
+---
+# The metric engine's file-length and complexity findings are noise for the
+# upstream-synced artifact validation module: the exhaustive branching in its
+# validators is the strictness the trust model depends on, and splitting it
+# for metric compliance would break byte-level sync with the upstream copy
+# maintained in bible-on-site.
+engines:
+  metric:
+    enabled: false
+  # devops/github/ci/pr-artifact.mjs is byte-synced from bible-on-site and is
+  # already covered by biome lint in this repository. Codacy's eslint security
+  # patterns misfire on it: security/detect-object-injection reports a fixed
+  # index comparison over locally constructed arrays in samePullIdentity,
+  # which carries no attacker-controlled keys.
+  eslint:
+    exclude_paths:
+      - "devops/github/ci/pr-artifact.mjs"
