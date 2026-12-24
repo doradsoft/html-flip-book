@@ -33,6 +33,7 @@
 		"test:watch": "vitest",
 		"test:coverage": "vitest run --coverage",
 		"test:e2e": "playwright test",
+		"test:pr-artifact": "node --test devops/github/ci/pr-artifact.test.mjs",
 		"perf": "node scripts/perf/compare.mts",
 		"perf:selfcheck": "node scripts/perf/compare.mts --selfcheck --delay-candidate-ms 25 --samples 4 --scenario turn",
 		"coverage:unit": "vitest run --coverage",
@@ -79,7 +80,8 @@
 		"typedoc": "^0.28.20",
 		"typescript": "^7.0.2",
 		"vite": "^8.4.4",
-		"vitest": "^5.1.2"
+		"vitest": "^5.1.2",
+		"yaml": "^2.9.1"
 	},
 	"trustedDependencies": [
 		"esbuild",

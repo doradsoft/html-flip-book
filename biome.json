@@ -55,5 +55,21 @@
 		"formatter": {
 			"indentStyle": "tab"
 		}
-	}
+	},
+	"overrides": [
+		{
+			"includes": ["devops/**"],
+			"formatter": {
+				"enabled": false
+			},
+			"linter": {
+				"rules": {
+					"suspicious": {
+						"noTemplateCurlyInString": "off",
+						"noControlCharactersInRegex": "off"
+					}
+				}
+			}
+		}
+	]
 }
