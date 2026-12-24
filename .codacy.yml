@@ -2,25 +2,27 @@
 # Codacy configuration — scoped governance for the upstream-synced artifact
 # validation module, mirroring the precedent in bible-on-site.
 engines:
-  # Metric length and complexity findings are noise for this module: the
-  # exhaustive branching in its validators is the strictness the artifact
-  # trust model depends on, and splitting it for metric compliance would
-  # break byte-level sync with the upstream copy maintained in bible-on-site.
-  # Repo-wide disable mirrors the bible-on-site precedent; the file-scoped
+  # Metric length and complexity findings are noise for this module pair: the
+  # exhaustive branching in the validators is the strictness the artifact
+  # trust model depends on, and the test file's size is the behavioral
+  # coverage itself. Splitting either for metric compliance would break
+  # byte-level sync with the upstream copies maintained in bible-on-site.
+  # Repo-wide disable mirrors the bible-on-site precedent; the scoped
   # exclusion is the documented mechanism and stays as the reliable floor.
   metric:
     enabled: false
     exclude_paths:
-      - "devops/github/ci/pr-artifact.mjs"
-  # devops/github/ci/pr-artifact.mjs is byte-synced from bible-on-site and is
-  # already covered by biome lint in this repository. Codacy's eslint security
-  # patterns misfire on it: security/detect-object-injection reports a fixed
-  # index comparison over locally constructed arrays in samePullIdentity,
-  # which carries no attacker-controlled keys. Both engine generations are
-  # listed because Codacy does not document which one analyzes this repo.
+      - "devops/github/ci/**"
+  # devops/github/ci/ is byte-synced from bible-on-site and is already covered
+  # by biome lint in this repository. Codacy's eslint security patterns
+  # misfire on it: detect-object-injection reports a fixed index comparison
+  # over locally constructed arrays, and detect-non-literal-fs-filename
+  # reports artifact paths that are validated before use. Both engine
+  # generations are listed because Codacy does not document which one
+  # analyzes this repo.
   eslint-8:
     exclude_paths:
-      - "devops/github/ci/pr-artifact.mjs"
+      - "devops/github/ci/**"
   eslint-9:
     exclude_paths:
-      - "devops/github/ci/pr-artifact.mjs"
+      - "devops/github/ci/**"
