@@ -1,6 +1,6 @@
 {
 	"name": "html-flip-book-react-example",
-	"version": "0.0.0-alpha.131",
+	"version": "0.0.0-alpha.132",
 
 	"private": true,
 	"description": "Flipbook component for HTML",
@@ -30,13 +30,13 @@
 	"devDependencies": {
 		"@actions/core": "^3.0.0",
 		"@mdpdf/mdpdf": "^0.1.4",
-		"@types/react": "^19.3.3",
+		"@types/react": "^19.3.4",
 		"@types/react-dom": "^19.2.3",
 		"@vitejs/plugin-react": "^6.3.1",
 		"gh-pages": "6.3.0",
-		"rimraf": "^6.1.4",
+		"rimraf": "^6.1.5",
 		"typescript": "^7.0.2",
-		"vite": "^8.4.2",
+		"vite": "^8.4.4",
 		"vite-plugin-checker": "^1.1.0",
 		"vitest": "^5.1.2"
 	}

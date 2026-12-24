@@ -1,6 +1,6 @@
 {
 	"name": "html-flip-book",
-	"version": "0.0.0-alpha.131",
+	"version": "0.0.0-alpha.132",
 
 	"description": "Flipbook component for HTML",
 	"homepage": "https://doradsoft.github.io/html-flip-book/",
@@ -56,12 +56,12 @@
 	"author": "DoradSoft",
 	"license": "MIT",
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.10",
-		"@playwright/test": "^1.65.2",
+		"@biomejs/biome": "^2.6.11",
+		"@playwright/test": "^1.66.0",
 		"@testing-library/dom": "^10.4.2",
 		"@testing-library/react": "^16.3.3",
-		"@types/node": "^26.6.11",
-		"@types/react": "^19.3.3",
+		"@types/node": "^26.6.12",
+		"@types/react": "^19.3.4",
 		"@types/react-dom": "^19.3.0",
 		"@types/semver": "^7.8.0",
 		"@vitejs/plugin-react": "^6.3.1",
@@ -70,7 +70,7 @@
 		"happy-dom": "^21.0.4",
 		"husky": "^9.1.7",
 		"make-coverage-badge": "^1.2.0",
-		"monocart-reporter": "^2.15.1",
+		"monocart-reporter": "^2.15.2",
 		"pdf-lib": "^1.17.1",
 		"pdf-merger-js": "^5.1.2",
 		"react": "^19.3.1",
@@ -79,7 +79,7 @@
 		"semver": "^7.8.6",
 		"typedoc": "^0.28.20",
 		"typescript": "^7.0.2",
-		"vite": "^8.4.2",
+		"vite": "^8.4.4",
 		"vitest": "^5.1.2",
 		"yaml": "^2.9.1"
 	},
