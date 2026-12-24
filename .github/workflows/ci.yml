@@ -109,6 +109,9 @@ jobs:
       - name: Unit Tests with Coverage
         run: bun run test:coverage
 
+      - name: PR Artifact Contract Tests
+        run: bun run test:pr-artifact
+
       - name: Upload Unit Coverage
         uses: actions/upload-artifact@v7
         with:
