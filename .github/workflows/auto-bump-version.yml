@@ -6,6 +6,7 @@ on:
 
 jobs:
   bump-version:
+    if: startsWith(github.event.release.tag_name, 'v')
     name: Bump Version
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -39,7 +40,15 @@ jobs:
 
       - name: Update manifests and lockfile
         run: |
-          node -e 'const fs = require("fs"); for (const p of ["package.json", "base/package.json", "react/package.json", "react/example/package.json"]) { const j = JSON.parse(fs.readFileSync(p, "utf8")); j.version = process.env.NEXT_VERSION; fs.writeFileSync(p, JSON.stringify(j, null, "\t").replace(/("version": "[^"]+",)\n(\t")/, "$1\n\n$2") + "\n"); }'
+          node <<'JS'
+          const fs = require("fs");
+          for (const file of ["package.json", "base/package.json", "react/package.json", "react/example/package.json"]) {
+            const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
+            manifest.version = process.env.NEXT_VERSION;
+            const formatted = JSON.stringify(manifest, null, "\t").replace(/("version": "[^"]+",)\n(\t")/, "$1\n\n$2");
+            fs.writeFileSync(file, formatted + "\n");
+          }
+          JS
           bun install --lockfile-only
 
       - name: Open a checked version-bump pull request
@@ -55,7 +64,7 @@ jobs:
           git push --set-upstream origin "$BRANCH"
           PR_URL=$(gh pr create --base master --head "$BRANCH" --title "chore: prepare version $NEXT_VERSION [skip ci]" --body "Prepare the next package version after the published release. CI must pass before this change reaches protected master. The squash commit skips master CI so this bump does not create another release.")
           echo "Created $PR_URL"
-          for attempt in {1..30}; do
+          for _ in {1..30}; do
             CI_RUN_ID=$(gh run list --branch "$BRANCH" --workflow ci.yml --event pull_request --limit 1 --json databaseId --jq '.[0].databaseId // empty')
             if [ -n "$CI_RUN_ID" ]; then break; fi
             sleep 10

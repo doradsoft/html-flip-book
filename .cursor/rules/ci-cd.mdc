@@ -1,25 +1,14 @@
 ---
-description: html-flip-book CI/CD pipeline — fully automated publishing
-globs: .github/workflows/*,base/package.json,react/package.json
+description: flip-book platform CI and publishing
+globs: .github/workflows/*,base/package.json,react/package.json,Package.swift,swift/**
 alwaysApply: false
 ---
 
-# CI/CD Pipeline — Fully Automated
+# Platform delivery
 
-**Never run `npm publish` manually. Never create GitHub Releases manually.**
+Never run `npm publish` or create GitHub releases manually.
 
-## Flow
-
-1. **CI** (`ci.yml`): On every push to master, after lint/build/tests pass, the **Release** job auto-creates a GitHub Release (tag from `base/package.json` version). Uses `BOT_PAT` so the release event triggers downstream workflows.
-2. **CD** (`cd.yml`): Triggered by the release event. Publishes both `html-flip-book-vanilla` and `html-flip-book-react` to npm via OIDC trusted publishing.
-3. **Auto Bump** (`auto-bump-version.yml`): After release, bumps the patch version in all `package.json` files and commits `[skip ci]` to master.
-
-## To publish a new version
-
-Just merge to master. Everything else is automatic.
-
-## Versioning
-
-- Versions follow semver. Pre-release tags use `0.0.0-alpha.N`.
-- The auto-bump workflow increments the patch segment after each release.
-- The version in `base/package.json` is the source of truth for the release tag.
+- CI classifies changes and checks the affected platforms. The required Build job verifies all selected jobs.
+- Web package changes on master cut a `v*` release with `scripts/next-version.mts`. The release event triggers `cd.yml` via `BOT_PAT`. Both npm publishers use the `doradsoft/flip-book` repository and the `npm` environment. Keep `html-flip-book-vanilla` and `html-flip-book-react` stable for consumers.
+- The auto-bump workflow prepares the next web version on master. Leave manifest versions synchronized.
+- A release of the Swift package tags its tested commit as `swift-v0.1.N`. Pin the tagged commit in consuming Xcode projects. Swift-only changes do not release npm packages or deploy Pages.

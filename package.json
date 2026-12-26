@@ -1,15 +1,16 @@
 {
-	"name": "html-flip-book",
+	"name": "flip-book",
+	"private": true,
 	"version": "0.0.0-alpha.133",
 
-	"description": "Flipbook component for HTML",
-	"homepage": "https://doradsoft.github.io/html-flip-book/",
+	"description": "Page turns for the web, iOS and iPadOS",
+	"homepage": "https://doradsoft.github.io/flip-book/",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/doradsoft/html-flip-book.git"
+		"url": "git+https://github.com/doradsoft/flip-book.git"
 	},
 	"bugs": {
-		"url": "https://github.com/doradsoft/html-flip-book/issues"
+		"url": "https://github.com/doradsoft/flip-book/issues"
 	},
 	"type": "module",
 	"engines": {
@@ -45,7 +46,7 @@
 		"check": "biome check .",
 		"ci-test": "vitest run --coverage && playwright test && bun run coverage:merge",
 		"all": "bun run check && bun run test:coverage && bun run build",
-		"docs": "typedoc",
+		"docs": "bun install --cwd docs --frozen-lockfile && node docs/node_modules/typedoc/bin/typedoc",
 		"release": "node scripts/release.mts",
 		"release:patch": "node scripts/release.mts patch",
 		"release:minor": "node scripts/release.mts minor",
@@ -76,7 +77,6 @@
 		"react-dom": "^19.3.1",
 		"sass": "^1.109.0",
 		"semver": "^7.8.6",
-		"typedoc": "^0.28.20",
 		"typescript": "^7.0.2",
 		"vite": "^8.4.4",
 		"vitest": "^5.1.2"

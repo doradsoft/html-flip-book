@@ -29,7 +29,7 @@ function installPackedPackages() {
 	const reactTgz = npmPack("react");
 	// Absolute tarball paths — `dir/name.tgz` alone parses as GitHub shorthand.
 	execSync(
-		`npm --prefix "${consumerDir}" install --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps "${path.join(repoRoot, "base", baseTgz)}" "${path.join(repoRoot, "react", reactTgz)}"`,
+		`npm --prefix "${consumerDir}" install --no-save --ignore-scripts --no-audit --no-fund --no-package-lock --legacy-peer-deps "${path.join(repoRoot, "base", baseTgz)}" "${path.join(repoRoot, "react", reactTgz)}"`,
 		{ cwd: repoRoot, stdio: "inherit" },
 	);
 }

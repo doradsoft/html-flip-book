@@ -33,12 +33,12 @@ test("production bundle loads without runtime errors", async ({ page }, testInfo
 		cwd: exampleDir,
 		stdio: "inherit",
 	});
-	// CI builds with base /html-flip-book/ (GITHUB_ACTIONS env), matching the
+	// CI builds with base /flip-book/ (GITHUB_ACTIONS env), matching the
 	// real Pages deployment — serve dist under the same prefix.
 	const embeddedPdfScripts: string[] = [];
 	const fontRequests: string[] = [];
 	await page.route("**/*", async (route) => {
-		const pathname = new URL(route.request().url()).pathname.replace(/^\/html-flip-book/, "");
+		const pathname = new URL(route.request().url()).pathname.replace(/^\/flip-book/, "");
 		if (pathname.endsWith("Heebo-Regular.ttf"))
 			fontRequests.push(new URL(route.request().url()).pathname);
 		const filePath = path.resolve(
@@ -63,7 +63,7 @@ test("production bundle loads without runtime errors", async ({ page }, testInfo
 	});
 	const pageErrors: string[] = [];
 	page.on("pageerror", (error) => pageErrors.push(error.message));
-	const prefix = process.env.GITHUB_ACTIONS === "true" ? "/html-flip-book" : "";
+	const prefix = process.env.GITHUB_ACTIONS === "true" ? "/flip-book" : "";
 	await page.goto(`http://pages.local${prefix}/?example=rtl-comprehensive`);
 	await expect(page.locator(".flipbook").first()).toBeVisible();
 	expect.soft(embeddedPdfScripts, "Reading must not load embedded chapter PDFs").toEqual([]);

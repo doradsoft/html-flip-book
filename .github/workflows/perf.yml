@@ -1,13 +1,13 @@
 name: Performance Benchmarks
 
-# Isolated performance harness (issue #289). Runs on every PR with the
+# Isolated performance harness (issue #289). Runs on web PRs with the
 # standard read-only pull_request token — no secrets, no write permissions —
 # and produces no coverage output, so it cannot affect the merged LCOV,
 # Codecov, Codacy or badges. Video/screenshots/tracing stay off; a single
 # chromium instance drives all samples.
 
 on:
-  pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -49,7 +49,7 @@ jobs:
       # Resolved version, not the package.json range (same as ci.yml).
       - name: Get Playwright version
         id: playwright-version
-        run: echo "version=$(node -e "console.log(require('fs').readFileSync('bun.lock','utf8').match(/\"@playwright\/test\":\[?\s*\[\"@playwright\/test@([^\"]+)/)[1])")" >> $GITHUB_OUTPUT
+        run: echo "version=$(node -e "console.log(require('fs').readFileSync('bun.lock','utf8').match(/\"@playwright\/test\":\[?\s*\[\"@playwright\/test@([^\"]+)/)[1])")" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright Browsers
         uses: actions/cache@v6
@@ -98,7 +98,7 @@ jobs:
       - name: Report outcome
         if: always()
         run: |
-          echo "## Perf benchmark outcome" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
-          tail -60 perf-results/compare/result.json 2>/dev/null | head -20 >> $GITHUB_STEP_SUMMARY || echo "no result.json" >> $GITHUB_STEP_SUMMARY
-          echo '```' >> $GITHUB_STEP_SUMMARY
+          echo "## Perf benchmark outcome" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -60 perf-results/compare/result.json 2>/dev/null | head -20 >> "$GITHUB_STEP_SUMMARY" || echo "no result.json" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
