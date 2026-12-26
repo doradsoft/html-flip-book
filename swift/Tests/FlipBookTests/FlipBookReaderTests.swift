@@ -93,12 +93,14 @@ final class FlipBookReaderTests: XCTestCase {
                 selection: Binding(get: { selected }, set: { selected = $0 }),
                 configuration: .hebrew(usesSpread: reduced, reduceMotion: reduced),
                 turnController: commands,
-                accessibilityIdentifier: reduced ? "Scroll" : "Curl",
-                onTurnCompleted: { _ in XCTFail("An interrupted turn must not complete") },
-                onTurnCancelled: { event in
-                    cancelled.append(event)
-                    cancellation.fulfill()
-                },
+                appearance: FlipBookAppearance(accessibilityIdentifier: reduced ? "Scroll" : "Curl"),
+                callbacks: FlipBookCallbacks(
+                    onTurnCompleted: { _ in XCTFail("An interrupted turn must not complete") },
+                    onTurnCancelled: { event in
+                        cancelled.append(event)
+                        cancellation.fulfill()
+                    }
+                ),
                 content: { id, _ in Text(String(id)) }
             )
         }
@@ -111,14 +113,7 @@ final class FlipBookReaderTests: XCTestCase {
         XCTAssertEqual(selected, 20)
 
         coordinator.configure(container: container, parent: reader(true))
-        let current = try XCTUnwrap(container.children.first as? UIPageViewController)
-        XCTAssertFalse(current === old)
-        XCTAssertNil(old.delegate)
-        XCTAssertNil(old.dataSource)
-        XCTAssertEqual(current.transitionStyle, .scroll)
-        XCTAssertFalse(current.isDoubleSided)
-        XCTAssertEqual(container.view.accessibilityIdentifier, "Scroll")
-        XCTAssertEqual(current.view.accessibilityIdentifier, "Scroll")
+        let current = try assertScrollingReplacement(in: container, replacing: old)
         let visible = try XCTUnwrap(current.viewControllers?.first)
         let previous = try XCTUnwrap(coordinator.pageViewController(current, viewControllerAfter: visible))
         coordinator.pageViewController(current, willTransitionTo: [previous])
@@ -133,6 +128,21 @@ final class FlipBookReaderTests: XCTestCase {
     }
 
     @MainActor
+    private func assertScrollingReplacement(
+        in container: FlipBookContainerViewController, replacing old: UIPageViewController
+    ) throws -> UIPageViewController {
+        let current = try XCTUnwrap(container.children.first as? UIPageViewController)
+        XCTAssertFalse(current === old)
+        XCTAssertNil(old.delegate)
+        XCTAssertNil(old.dataSource)
+        XCTAssertEqual(current.transitionStyle, .scroll)
+        XCTAssertFalse(current.isDoubleSided)
+        XCTAssertEqual(container.view.accessibilityIdentifier, "Scroll")
+        XCTAssertEqual(current.view.accessibilityIdentifier, "Scroll")
+        return current
+    }
+
+    @MainActor
     func testReducedMotionSuppressesProgrammaticAnimationAndPublishesSelection() async throws {
         let container = FlipBookContainerViewController()
         let coordinator = FlipBookReaderCoordinator<Int, Text>()
@@ -144,12 +154,14 @@ final class FlipBookReaderTests: XCTestCase {
             selection: Binding(get: { selected }, set: { selected = $0 }),
             configuration: .hebrew(usesSpread: true, reduceMotion: true),
             turnController: commands,
-            onTurnCompleted: { event in
-                XCTAssertEqual(event.pageID, AnyHashable(20))
-                XCTAssertFalse(event.animated)
-                XCTAssertFalse(event.interactive)
-                completed.fulfill()
-            },
+            callbacks: FlipBookCallbacks(
+                onTurnCompleted: { event in
+                    XCTAssertEqual(event.pageID, AnyHashable(20))
+                    XCTAssertFalse(event.animated)
+                    XCTAssertFalse(event.interactive)
+                    completed.fulfill()
+                }
+            ),
             content: { id, _ in Text(String(id)) }
         )
         coordinator.configure(container: container, parent: reader)

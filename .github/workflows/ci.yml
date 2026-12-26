@@ -40,7 +40,7 @@ jobs:
         id: plan
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: node scripts/determine-changes.mts
+        run: node scripts/determine-changes.mts >> "$GITHUB_OUTPUT"
 
   benchmarks:
     needs: changes

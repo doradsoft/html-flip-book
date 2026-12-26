@@ -2,10 +2,10 @@
 import SwiftUI
 import UIKit
 
+private typealias PageControllerProtocols = UIPageViewControllerDataSource & UIPageViewControllerDelegate
+
 @MainActor
-public final class FlipBookReaderCoordinator<ID: Hashable, Content: View>:
-    NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate
-{
+public final class FlipBookReaderCoordinator<ID: Hashable, Content: View>: NSObject, PageControllerProtocols {
     private var parent: FlipBookReader<ID, Content>?
     private var pages: [FlipBookPageDescriptor<ID>] = []
     private var indexByID: [AnyHashable: Int] = [:]
@@ -19,6 +19,24 @@ public final class FlipBookReaderCoordinator<ID: Hashable, Content: View>:
     private var lastPublishedRestoration: FlipBookRestorationState?
 
     func configure(container: FlipBookContainerViewController, parent: FlipBookReader<ID, Content>) {
+        updateParent(parent, in: container)
+        guard !pages.isEmpty else { return }
+
+        let selectedIndex = indexByID[AnyHashable(parent.selection)] ?? min(currentIndex, pages.count - 1)
+        if pageController == nil {
+            let restored = appliedInitialRestoration ? nil : parent.restorationState?.validated(pageCount: pages.count)
+            appliedInitialRestoration = true
+            installPageController(in: container)
+            displayImmediately(index: restored?.pageIndex ?? selectedIndex)
+            publishInitialPosition(restored: restored, originalSelection: parent.selection)
+        } else if selectedIndex != currentIndex && !turnTracker.hasPendingTurn {
+            turn(to: selectedIndex, animated: true)
+        } else {
+            refreshVisibleControllers()
+        }
+    }
+
+    private func updateParent(_ parent: FlipBookReader<ID, Content>, in container: FlipBookContainerViewController) {
         let pagesChanged = pages != parent.pages
         let selectionChangedDuringTurn = turnTracker.hasPendingTurn && selectionAtTurnStart != parent.selection
         if pagesChanged || configuration != parent.configuration || selectionChangedDuringTurn {
@@ -37,22 +55,8 @@ public final class FlipBookReaderCoordinator<ID: Hashable, Content: View>:
         }
         self.parent = parent
         configuration = parent.configuration
-        container.view.accessibilityIdentifier = parent.accessibilityIdentifier
-        pageController?.view.accessibilityIdentifier = parent.accessibilityIdentifier
-        guard !pages.isEmpty else { return }
-
-        let selectedIndex = indexByID[AnyHashable(parent.selection)] ?? min(currentIndex, pages.count - 1)
-        if pageController == nil {
-            let restored = appliedInitialRestoration ? nil : parent.restorationState?.validated(pageCount: pages.count)
-            appliedInitialRestoration = true
-            installPageController(in: container)
-            displayImmediately(index: restored?.pageIndex ?? selectedIndex)
-            publishInitialPosition(restored: restored, originalSelection: parent.selection)
-        } else if selectedIndex != currentIndex && !turnTracker.hasPendingTurn {
-            turn(to: selectedIndex, animated: true)
-        } else {
-            refreshVisibleControllers()
-        }
+        container.view.accessibilityIdentifier = parent.appearance.accessibilityIdentifier
+        pageController?.view.accessibilityIdentifier = parent.appearance.accessibilityIdentifier
     }
 
     func dismantle(container: FlipBookContainerViewController) {
@@ -96,16 +100,17 @@ public final class FlipBookReaderCoordinator<ID: Hashable, Content: View>:
         guard pageViewController === pageController, turnTracker.pendingEvent?.interactive == true else { return }
         finishTurn(completed: completed)
     }
+
 }
 
 extension FlipBookReaderCoordinator {
+
     private func detachPageController(from container: FlipBookContainerViewController) {
         // Clear ownership first. A retired UIKit controller can deliver a late
         // callback while its replacement is already displaying another page.
         pageController = nil
-        if case .cancelled(let event)? = turnTracker.finish(completed: false),
-            let notify = parent?.onTurnCancelled
-        {
+        let result = turnTracker.finish(completed: false)
+        if case .cancelled(let event)? = result, let notify = parent?.callbacks.onTurnCancelled {
             DispatchQueue.main.async { notify(event) }
         }
         selectionAtTurnStart = nil
@@ -154,7 +159,7 @@ extension FlipBookReaderCoordinator {
                 currentIndex == index, parent?.selection == originalSelection, !turnTracker.hasPendingTurn
             else { return }
             publishPosition()
-            if let restored { parent?.onStateRestored?(restored) }
+            if let restored { parent?.callbacks.onStateRestored?(restored) }
         }
     }
 
@@ -165,11 +170,13 @@ extension FlipBookReaderCoordinator {
         let state = FlipBookRestorationState(pageIndex: currentIndex, usesSpread: configuration.usesSpread)
         guard state != lastPublishedRestoration else { return }
         lastPublishedRestoration = state
-        parent?.onRestorationStateChange?(state)
+        parent?.callbacks.onRestorationStateChange?(state)
     }
+
 }
 
 extension FlipBookReaderCoordinator {
+
     private func perform(_ action: FlipBookTurnController.Action) {
         guard !turnTracker.hasPendingTurn else { return }
         switch action {
@@ -184,7 +191,7 @@ extension FlipBookReaderCoordinator {
             guard let restored = state.validated(pageCount: pages.count) else { return }
             displayImmediately(index: restored.pageIndex)
             publishPosition()
-            parent?.onStateRestored?(restored)
+            parent?.callbacks.onStateRestored?(restored)
         }
     }
 
@@ -204,17 +211,25 @@ extension FlipBookReaderCoordinator {
         guard let pageController, pages.indices.contains(index), currentIndex != index,
             let token = beginTurn(to: index, animated: animate, interactive: false)
         else { return }
+        pageController.view.isUserInteractionEnabled = false
+        pageController.setViewControllers(
+            viewControllersForPage(index: index), direction: navigationDirection(to: index), animated: animate
+        ) { [weak self, weak pageController] finished in
+            self?.finishProgrammaticTurn(in: pageController, completed: finished, token: token)
+        }
+    }
+
+    private func navigationDirection(to index: Int) -> UIPageViewController.NavigationDirection {
         let forward = FlipBookNavigationPolicy.programmaticDirectionIsForward(
             from: currentIndex, to: index, transitionStyle: configuration.transitionStyle,
             layoutDirection: configuration.layoutDirection
         )
-        pageController.view.isUserInteractionEnabled = false
-        pageController.setViewControllers(
-            viewControllersForPage(index: index), direction: forward ? .forward : .reverse, animated: animate
-        ) { [weak self, weak pageController] finished in
-            guard let self, let pageController, self.pageController === pageController else { return }
-            finishTurn(completed: finished, token: token)
-        }
+        return forward ? .forward : .reverse
+    }
+
+    private func finishProgrammaticTurn(in controller: UIPageViewController?, completed: Bool, token: UInt) {
+        guard let controller, controller === pageController else { return }
+        finishTurn(completed: completed, token: token)
     }
 
     private func finishTurn(completed: Bool, token: UInt? = nil) {
@@ -234,16 +249,18 @@ extension FlipBookReaderCoordinator {
                 animated: pending.animated, interactive: pending.interactive
             )
             publishPosition()
-            parent?.onTurnCompleted?(event)
+            parent?.callbacks.onTurnCompleted?(event)
         case .cancelled(let event):
             if !event.interactive { displayImmediately(index: event.sourceIndex) }
             publishPosition()
-            parent?.onTurnCancelled?(event)
+            parent?.callbacks.onTurnCancelled?(event)
         }
     }
+
 }
 
 extension FlipBookReaderCoordinator {
+
     private func index(of viewController: UIViewController) -> Int? {
         guard let hosted = viewController as? FlipBookHostingController else { return nil }
         return indexByID[hosted.pageID]
@@ -303,7 +320,10 @@ extension FlipBookReaderCoordinator {
                 }
                 .overlay(alignment: pane == .primary ? .trailing : .leading) {
                     if showsSpine {
-                        parent.spineEdgeColor.frame(width: 1).allowsHitTesting(false).accessibilityHidden(true)
+                        parent.appearance.spineEdgeColor
+                            .frame(width: 1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
                 }
                 .environment(\.layoutDirection, configuration.layoutDirection.textDirection)
@@ -325,5 +345,6 @@ extension FlipBookReaderCoordinator {
             hosted.rootView = renderedView(page: pages[index], pane: hosted.pane)
         }
     }
+
 }
 #endif

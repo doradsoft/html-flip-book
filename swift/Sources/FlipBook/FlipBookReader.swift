@@ -31,6 +31,7 @@ public final class FlipBookContainerViewController: UIViewController {
         view.addSubview(pageController.view)
         pageController.didMove(toParent: self)
     }
+
 }
 
 final class FlipBookHostingController: UIHostingController<AnyView> {
@@ -50,22 +51,49 @@ final class FlipBookHostingController: UIHostingController<AnyView> {
     }
 }
 
+public struct FlipBookAppearance {
+    let accessibilityIdentifier: String
+    let spineEdgeColor: Color
+
+    public init(accessibilityIdentifier: String = "FlipBookReader", spineEdgeColor: Color = .clear) {
+        self.accessibilityIdentifier = accessibilityIdentifier
+        self.spineEdgeColor = spineEdgeColor
+    }
+}
+
+public struct FlipBookCallbacks {
+    let onTurnCompleted: ((FlipBookTurnEvent) -> Void)?
+    let onTurnCancelled: ((FlipBookTurnEvent) -> Void)?
+    let onRestorationStateChange: ((FlipBookRestorationState) -> Void)?
+    let onStateRestored: ((FlipBookRestorationState) -> Void)?
+
+    public init(
+        onTurnCompleted: ((FlipBookTurnEvent) -> Void)? = nil,
+        onTurnCancelled: ((FlipBookTurnEvent) -> Void)? = nil,
+        onRestorationStateChange: ((FlipBookRestorationState) -> Void)? = nil,
+        onStateRestored: ((FlipBookRestorationState) -> Void)? = nil
+    ) {
+        self.onTurnCompleted = onTurnCompleted
+        self.onTurnCancelled = onTurnCancelled
+        self.onRestorationStateChange = onRestorationStateChange
+        self.onStateRestored = onStateRestored
+    }
+}
+
 /// A page list with stable, unique IDs. Supply paired primary and companion
 /// content for a spread. The binding follows completed turns and restorations.
 public struct FlipBookReader<ID: Hashable, Content: View>: UIViewControllerRepresentable {
+    public typealias PageContent = (ID, FlipBookPane) -> Content
+
     @Binding var selection: ID
 
     let pages: [FlipBookPageDescriptor<ID>]
     let configuration: FlipBookConfiguration
     let turnController: FlipBookTurnController?
     let restorationState: FlipBookRestorationState?
-    let accessibilityIdentifier: String
-    let spineEdgeColor: Color
-    let onTurnCompleted: ((FlipBookTurnEvent) -> Void)?
-    let onTurnCancelled: ((FlipBookTurnEvent) -> Void)?
-    let onRestorationStateChange: ((FlipBookRestorationState) -> Void)?
-    let onStateRestored: ((FlipBookRestorationState) -> Void)?
-    let content: (ID, FlipBookPane) -> Content
+    let appearance: FlipBookAppearance
+    let callbacks: FlipBookCallbacks
+    let content: PageContent
 
     public init(
         pages: [FlipBookPageDescriptor<ID>],
@@ -73,25 +101,17 @@ public struct FlipBookReader<ID: Hashable, Content: View>: UIViewControllerRepre
         configuration: FlipBookConfiguration = FlipBookConfiguration(),
         turnController: FlipBookTurnController? = nil,
         restorationState: FlipBookRestorationState? = nil,
-        accessibilityIdentifier: String = "FlipBookReader",
-        spineEdgeColor: Color = .clear,
-        onTurnCompleted: ((FlipBookTurnEvent) -> Void)? = nil,
-        onTurnCancelled: ((FlipBookTurnEvent) -> Void)? = nil,
-        onRestorationStateChange: ((FlipBookRestorationState) -> Void)? = nil,
-        onStateRestored: ((FlipBookRestorationState) -> Void)? = nil,
-        @ViewBuilder content: @escaping (ID, FlipBookPane) -> Content
+        appearance: FlipBookAppearance = FlipBookAppearance(),
+        callbacks: FlipBookCallbacks = FlipBookCallbacks(),
+        @ViewBuilder content: @escaping PageContent
     ) {
         self.pages = pages
         _selection = selection
         self.configuration = configuration
         self.turnController = turnController
         self.restorationState = restorationState
-        self.accessibilityIdentifier = accessibilityIdentifier
-        self.spineEdgeColor = spineEdgeColor
-        self.onTurnCompleted = onTurnCompleted
-        self.onTurnCancelled = onTurnCancelled
-        self.onRestorationStateChange = onRestorationStateChange
-        self.onStateRestored = onStateRestored
+        self.appearance = appearance
+        self.callbacks = callbacks
         self.content = content
     }
 

@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync } from "node:fs";
 
 const webBuildInputs = new Set([
 	"package.json",
@@ -22,44 +21,43 @@ const webChecks = new Set([
 	".github/workflows/auto-bump-version.yml",
 ]);
 
-/** Select CI separately from releases. An unknown input merits both suites, but no publication. */
+const none = { web: false, swift: false, npm: false, pages: false, swift_tag: false };
+type Action = keyof typeof none;
+
+function webActions(file: string): Action[] {
+	if (file.startsWith("react/example/")) return ["web", "pages"];
+	if (webBuildInputs.has(file) || /^(base|react|assets)\//.test(file)) {
+		if (/\/__tests__\/|\.test\.tsx?$/.test(file)) return ["web"];
+		return ["web", "npm", "pages"];
+	}
+	if (/^(vanilla|e2e|perf)\//.test(file)) return ["web"];
+	if (
+		/^scripts\/(coverage-|e2e-|merge-coverage|next-version|perf\/|release\.|verify-version)/.test(
+			file,
+		)
+	) {
+		return ["web"];
+	}
+	return [];
+}
+
+function actionsFor(file: string): Action[] {
+	if (webChecks.has(file)) return ["web"];
+	// Markdown in the web demo is rendered book content.
+	if (/^(docs|badges)\//.test(file) || /^(?:[^/]*|.*\/README)\.md$/i.test(file)) return [];
+	if (file === "Package.swift" || file.startsWith("swift/Sources/")) return ["swift", "swift_tag"];
+	if (/^(swift\/|\.swift|Package\.resolved$|scripts\/swift-)/.test(file)) return ["swift"];
+
+	// Shared workflows and unfamiliar paths need both suites without publication.
+	const actions = webActions(file);
+	return actions.length ? actions : ["web", "swift"];
+}
+
+/** Select CI separately from releases, accumulating every action across the diff. */
 export function planChanges(files: string[]) {
-	const plan = { web: false, swift: false, npm: false, pages: false, swift_tag: false };
+	const plan = { ...none };
 	for (const file of files) {
-		if (webChecks.has(file)) {
-			plan.web = true;
-			continue;
-		}
-		// Markdown in the web demo is rendered book content.
-		if (/^(docs|badges)\//.test(file) || /^(?:[^/]*|.*\/README)\.md$/i.test(file)) {
-			continue;
-		}
-		if (file === "Package.swift" || file.startsWith("swift/Sources/")) {
-			plan.swift = true;
-			plan.swift_tag = true;
-		} else if (/^(swift\/|\.swift|Package\.resolved$|scripts\/swift-)/.test(file)) {
-			plan.swift = true;
-		} else if (file.startsWith("react/example/")) {
-			plan.web = true;
-			plan.pages = true;
-		} else if (webBuildInputs.has(file) || /^(base|react|assets)\//.test(file)) {
-			plan.web = true;
-			if (!file.includes("/__tests__/") && !/\.test\.tsx?$/.test(file)) {
-				plan.npm = true;
-				plan.pages = true;
-			}
-		} else if (
-			/^(vanilla|e2e|perf)\//.test(file) ||
-			/^scripts\/(coverage-|e2e-|merge-coverage|next-version|perf\/|release\.|verify-version)/.test(
-				file,
-			)
-		) {
-			plan.web = true;
-		} else {
-			// Shared workflows, the change detector itself and unfamiliar paths.
-			plan.web = true;
-			plan.swift = true;
-		}
+		for (const action of actionsFor(file)) plan[action] = true;
 	}
 	return plan;
 }
@@ -71,7 +69,7 @@ export function determineChanges(
 ) {
 	// Manual checks and a new branch have no trustworthy publication range.
 	if (event === "workflow_dispatch" || !base || /^0+$/.test(base)) {
-		return { ...planChanges([]), web: true, swift: true };
+		return { ...none, web: true, swift: true };
 	}
 	if (!/^[0-9a-f]{40}$/.test(base)) throw new Error("Invalid comparison commit");
 
@@ -89,12 +87,11 @@ function changedPaths(base: string) {
 }
 
 if (import.meta.main) {
-	const { GITHUB_EVENT_NAME, BASE_SHA, GITHUB_OUTPUT } = process.env;
-	if (!GITHUB_EVENT_NAME || !GITHUB_OUTPUT)
-		throw new Error("Expected a GitHub Actions environment");
+	const { GITHUB_EVENT_NAME, BASE_SHA } = process.env;
+	if (!GITHUB_EVENT_NAME) throw new Error("Expected a GitHub Actions event");
 	const plan = determineChanges(GITHUB_EVENT_NAME, BASE_SHA);
-	console.log("Selected checks and publication inputs", plan);
+	console.error("Selected checks and publication inputs", plan);
 	for (const [key, selected] of Object.entries(plan)) {
-		appendFileSync(GITHUB_OUTPUT, `${key}=${selected}\n`);
+		console.log(`${key}=${selected}`);
 	}
 }

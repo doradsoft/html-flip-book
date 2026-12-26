@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { determineChanges, planChanges } from "./determine-changes.mts";
@@ -117,6 +118,17 @@ test("Manual and missing-base events exercise both without publishing, bad compa
 	);
 });
 
+test("Only the routing booleans go to the Actions output file", () => {
+	const output = execFileSync("node", ["scripts/determine-changes.mts"], {
+		env: { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch" },
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	assert.equal(output, "web=true\nswift=true\nnpm=false\npages=false\nswift_tag=false\n");
+	const ci = readFileSync(".github/workflows/ci.yml", "utf8");
+	assert.ok(ci.includes('node scripts/determine-changes.mts >> "$GITHUB_OUTPUT"'));
+});
+
 test("Swift tag progression ignores npm, orders patches numerically and tolerates a rerun", () => {
 	const web = "v0.0.0-alpha.137";
 	assert.equal(nextSwiftTag([web, "swift-v0.1.invalid"], [web]), "swift-v0.1.0");
@@ -159,9 +171,7 @@ test("Convert only executable Swift library lines from xccov into relative LCOV"
 });
 
 test("Only validated pushes distribute each selected platform, with distinct tag namespaces", () => {
-	const workflow = (name: string) =>
-		readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), "utf8");
-	const ci = workflow("ci");
+	const ci = readFileSync(".github/workflows/ci.yml", "utf8");
 	assert.match(ci, /name: Build\s+if: always\(\)/);
 	assert.match(ci, /name: Deploy to GitHub Pages/);
 	for (const output of ["npm", "pages", "swift_tag"]) {
@@ -173,11 +183,11 @@ test("Only validated pushes distribute each selected platform, with distinct tag
 	assert.match(ci, /git tag -a "\$tag" "\$GITHUB_SHA"/);
 	assert.match(ci, /target_commitish: \$\{\{ github\.sha \}\}/);
 	assert.match(
-		workflow("cd"),
+		readFileSync(".github/workflows/cd.yml", "utf8"),
 		/startsWith\(inputs\.tag \|\| github\.event\.release\.tag_name, 'v'\)/,
 	);
 	assert.match(
-		workflow("auto-bump-version"),
+		readFileSync(".github/workflows/auto-bump-version.yml", "utf8"),
 		/startsWith\(github\.event\.release\.tag_name, 'v'\)/,
 	);
 });

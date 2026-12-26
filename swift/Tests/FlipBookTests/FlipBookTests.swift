@@ -3,6 +3,7 @@ import XCTest
 @testable import FlipBook
 
 final class FlipBookTests: XCTestCase {
+
     func testHebrewConfigurationUsesRightSpineForSinglePageAndCenteredSpread() {
         let single = FlipBookConfiguration.hebrew(usesSpread: false)
         let spread = FlipBookConfiguration.hebrew(usesSpread: true)
@@ -233,4 +234,5 @@ final class FlipBookTests: XCTestCase {
                 ))
         }
     }
+
 }

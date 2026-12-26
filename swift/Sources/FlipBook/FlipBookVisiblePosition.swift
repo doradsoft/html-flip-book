@@ -3,33 +3,18 @@ import UIKit
 
 @MainActor
 enum FlipBookVisiblePosition {
+
     static func logicalIndex(
         in viewControllers: [UIViewController],
         usesSpreadLeaves: Bool,
         indexByID: [AnyHashable: Int]
     ) -> Int? {
-        if usesSpreadLeaves {
-            for controller in viewControllers {
-                if let hosted = controller as? FlipBookHostingController,
-                    hosted.pane == .primary,
-                    let index = index(of: hosted, indexByID: indexByID)
-                {
-                    return index
-                }
-            }
-            return nil
+        for case let hosted as FlipBookHostingController in viewControllers {
+            guard !usesSpreadLeaves || hosted.pane == .primary else { continue }
+            if let index = indexByID[hosted.pageID] { return index }
         }
-        return viewControllers.compactMap { index(of: $0, indexByID: indexByID) }.first
+        return nil
     }
 
-    private static func index(
-        of viewController: UIViewController,
-        indexByID: [AnyHashable: Int]
-    ) -> Int? {
-        guard let hosted = viewController as? FlipBookHostingController else {
-            return nil
-        }
-        return indexByID[hosted.pageID]
-    }
 }
 #endif

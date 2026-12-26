@@ -1,40 +1,40 @@
 import { readFileSync } from "node:fs";
 
-/** Convert xccov's archive to Codecov line coverage, excluding tests and external packages. */
-export function swiftLcov(archive: string) {
-	const records: string[] = [];
-	let active = false;
-	let found = 0;
-	let hit = 0;
+interface SwiftFile {
+	path: string;
+	lines: { number: string; count: number }[];
+}
 
-	function finish() {
-		if (!active) return;
-		records.push(`LF:${found}`, `LH:${hit}`, "end_of_record");
-		active = false;
-		found = 0;
-		hit = 0;
-	}
-
+/** Capture executable lines only, ignoring '*' markers and branch subranges. */
+function swiftFiles(archive: string) {
+	const files: SwiftFile[] = [];
+	let file: SwiftFile | undefined;
 	for (const row of archive.split(/\r?\n/)) {
 		if (row.endsWith(":")) {
-			finish();
-			const file = row.match(/(?:^|\/)(swift\/Sources\/.*\.swift):$/);
-			if (file) {
-				active = true;
-				records.push(`SF:${file[1]}`);
-			}
-		} else if (active) {
-			// Ignore '*' (non-executable) and branch subranges beneath a line count.
-			const line = row.match(/^\s*(\d+):\s+(\d+)\b/);
-			if (!line) continue;
-			found++;
-			if (Number(line[2]) > 0) hit++;
-			records.push(`DA:${line[1]},${line[2]}`);
+			const path = row.match(/(?:^|\/)(swift\/Sources\/.*\.swift):$/)?.[1];
+			file = path ? { path, lines: [] } : undefined;
+			if (file) files.push(file);
+			continue;
 		}
+		const line = row.match(/^\s*(\d+):\s+(\d+)\b/);
+		if (file && line) file.lines.push({ number: line[1], count: Number(line[2]) });
 	}
-	finish();
-	if (!records.some((row) => row.startsWith("DA:"))) {
+	return files;
+}
+
+/** Convert xccov's archive to Codecov line coverage, excluding tests and external packages. */
+export function swiftLcov(archive: string) {
+	const files = swiftFiles(archive);
+	if (!files.some((file) => file.lines.length > 0)) {
 		throw new Error("No executable Swift package lines found in xccov output");
+	}
+
+	const records: string[] = [];
+	for (const { path, lines } of files) {
+		records.push(`SF:${path}`);
+		for (const { number, count } of lines) records.push(`DA:${number},${count}`);
+		const hit = lines.filter((line) => line.count > 0).length;
+		records.push(`LF:${lines.length}`, `LH:${hit}`, "end_of_record");
 	}
 	return records.join("\n") + "\n";
 }
