@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
 	return {
 		mode,
 		assetsInclude: ["**/*.md"],
-		base: isGitHubPages ? "/html-flip-book/" : "",
+		base: isGitHubPages ? "/flip-book/" : "",
 		resolve: {
 			tsconfigPaths: true,
 			dedupe: ["react", "react-dom", "react/jsx-runtime", "react/jsx-dev-runtime"],

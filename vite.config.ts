@@ -10,6 +10,7 @@ export default defineConfig(() => {
 		base: {
 			build: {
 				lib: {
+					cssFileName: "html-flip-book",
 					entry: {
 						flipbook: resolve(import.meta.dirname, "base/src/flipbook.ts"),
 						intl: resolve(import.meta.dirname, "base/src/intl/index.ts"),
@@ -31,6 +32,7 @@ export default defineConfig(() => {
 		react: {
 			build: {
 				lib: {
+					cssFileName: "html-flip-book",
 					entry: {
 						"flip-book": resolve(import.meta.dirname, "react/src/FlipBook.tsx"),
 						"toolbar/index": resolve(import.meta.dirname, "react/src/toolbar/index.ts"),

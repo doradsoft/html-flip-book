@@ -15,10 +15,135 @@ env:
   PLAYWRIGHT_VERSION_FILE: package.json
 
 jobs:
+  changes:
+    name: Select platforms
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      web: ${{ steps.plan.outputs.web }}
+      swift: ${{ steps.plan.outputs.swift }}
+      npm: ${{ steps.plan.outputs.npm }}
+      pages: ${{ steps.plan.outputs.pages }}
+      swift_tag: ${{ steps.plan.outputs.swift_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+      - name: Test the platform and release rules
+        run: node --test scripts/ci.spec.mts
+      - name: Compare the tested tree with the event base
+        id: plan
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: node scripts/determine-changes.mts
+
+  benchmarks:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.web == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/perf.yml
+
+  swift-tests:
+    name: Swift tests (${{ matrix.family }})
+    needs: changes
+    if: needs.changes.outputs.swift == 'true'
+    runs-on: macos-26
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        family: [iPhone, iPad]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Select an available iOS simulator
+        env:
+          FAMILY: ${{ matrix.family }}
+        run: |
+          xcodebuild -version
+          python3 - <<'PY'
+          import json, os, subprocess
+          devices = json.loads(subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]
+          runtimes = [key for key in devices if ".iOS-" in key]
+          def version(key):
+              return tuple(map(int, key.split(".iOS-")[1].split("-")))
+          family = os.environ["FAMILY"]
+          matches = [device for key in sorted(runtimes, key=version, reverse=True)
+                     for device in devices[key] if device["name"].startswith(family)]
+          if not matches:
+              raise SystemExit(f"No {family} simulator available in {runtimes}")
+          print(f"Testing on {matches[0]['name']}")
+          with open(os.environ["GITHUB_ENV"], "a") as output:
+              print(f"UDID={matches[0]['udid']}", file=output)
+          PY
+      - name: Test the Swift package on the simulator
+        run: |
+          xcodebuild test -scheme FlipBook \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -resultBundlePath "$RUNNER_TEMP/FlipBook.xcresult" \
+            -parallel-testing-enabled NO -enableCodeCoverage YES
+      - name: Report tests and coverage
+        if: always()
+        run: |
+          result="$RUNNER_TEMP/FlipBook.xcresult"
+          if [[ -d "$result" ]]; then
+            xcrun xcresulttool get test-results summary --path "$result"
+            xcrun xccov view --report --only-targets "$result" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/setup-node@v7
+        if: matrix.family == 'iPhone'
+        with:
+          node-version-file: package.json
+      - name: Convert Swift line coverage
+        if: matrix.family == 'iPhone'
+        shell: bash
+        run: |
+          xcrun xccov view --archive "$RUNNER_TEMP/FlipBook.xcresult" | node scripts/swift-coverage.mts > swift.lcov
+      - uses: actions/upload-artifact@v7
+        if: matrix.family == 'iPhone'
+        with:
+          name: swift-coverage
+          path: swift.lcov
+          if-no-files-found: error
+          retention-days: 7
+
+  swift-coverage:
+    name: Swift coverage
+    needs: swift-tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: swift-coverage
+      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          disable_search: true
+          files: swift.lcov
+          flags: swift
+          fail_ci_if_error: true
+
   # ============================================================================
   # Setup Job - Extract environment info for caching
   # ============================================================================
   setup:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     name: Setup
     runs-on: ubuntu-latest
     outputs:
@@ -31,7 +156,7 @@ jobs:
       # unchanged range would otherwise reuse binaries for the wrong release.
       - name: Get Playwright version
         id: get_playwright_version
-        run: echo "version=$(node -e "console.log(require('fs').readFileSync('bun.lock','utf8').match(/\"@playwright\/test\":\[?\s*\[\"@playwright\/test@([^\"]+)/)[1])")" >> $GITHUB_OUTPUT
+        run: echo "version=$(node -e "console.log(require('fs').readFileSync('bun.lock','utf8').match(/\"@playwright\/test\":\[?\s*\[\"@playwright\/test@([^\"]+)/)[1])")" >> "$GITHUB_OUTPUT"
 
   # ============================================================================
   # Verify Version Job - Ensure manifest versions stay in sync (PR only).
@@ -39,9 +164,10 @@ jobs:
   # requests never carry version bumps.
   # ============================================================================
   verify-version:
+    needs: changes
     name: Verify Version Sync
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && needs.changes.outputs.web == 'true'
     permissions:
       contents: read
     steps:
@@ -60,6 +186,8 @@ jobs:
   # Lint Job - Fast feedback on code quality
   # ============================================================================
   lint:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
     name: Lint
     runs-on: ubuntu-latest
     permissions:
@@ -120,8 +248,8 @@ jobs:
   # ============================================================================
   # Build Job - Depends on Lint passing
   # ============================================================================
-  build:
-    name: Build
+  web-build:
+    name: Build web packages
     runs-on: ubuntu-latest
     needs: lint
     permissions:
@@ -147,6 +275,9 @@ jobs:
       - name: Build Example
         run: bun run build:example
 
+      - name: Generate web API documentation
+        run: bun run docs
+
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
         with:
@@ -157,7 +288,7 @@ jobs:
           retention-days: 7
 
   # ============================================================================
-  # E2E Tests Job - Depends on Build, with Playwright caching
+  # E2E Tests Job - Playwright cache and parallel shards
   # ============================================================================
   # The dev server compiles the packages from source via vite aliases, so the
   # example's production build is not needed here; `bun run build` still runs
@@ -293,20 +424,85 @@ jobs:
         env:
           CODACY_PROJECT_TOKEN: ${{ secrets.CODACY_PROJECT_TOKEN }}
 
+  # Stable required check. An unexpectedly skipped platform must not silently pass.
+  build:
+    name: Build
+    if: always()
+    runs-on: ubuntu-latest
+    needs: [changes, verify-version, web-build, unit-tests, e2e-tests, swift-tests]
+    permissions: {}
+    steps:
+      - name: Verify every selected platform
+        env:
+          ROUTING: ${{ needs.changes.result }}
+          WEB: ${{ needs.changes.outputs.web }}
+          SWIFT: ${{ needs.changes.outputs.swift }}
+          VERSION: ${{ needs.verify-version.result }}
+          WEB_BUILD: ${{ needs.web-build.result }}
+          UNIT: ${{ needs.unit-tests.result }}
+          E2E: ${{ needs.e2e-tests.result }}
+          SIMULATORS: ${{ needs.swift-tests.result }}
+        run: |
+          echo "Routing=$ROUTING Web=$WEB Swift=$SWIFT"
+          echo "Version=$VERSION Build=$WEB_BUILD Unit=$UNIT E2E=$E2E Swift tests=$SIMULATORS"
+          [[ "$ROUTING" == success ]]
+          [[ "$WEB" == false || "$WEB" == true ]]
+          [[ "$SWIFT" == false || "$SWIFT" == true ]]
+          if [[ "$WEB" == true ]]; then
+            [[ "$GITHUB_EVENT_NAME" != pull_request || "$VERSION" == success ]]
+            [[ "$WEB_BUILD" == success && "$UNIT" == success && "$E2E" == success ]]
+          fi
+          if [[ "$SWIFT" == true ]]; then
+            [[ "$SIMULATORS" == success ]]
+          fi
+
+  swift-release:
+    name: Tag Swift package
+    needs: [changes, build]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/master' &&
+      github.event_name == 'push' && needs.changes.outputs.swift_tag == 'true'
+    runs-on: ubuntu-latest
+    concurrency: swift-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+      - name: Publish the validated revision as a Swift-only tag
+        run: |
+          tag=$(node scripts/swift-tag.mts)
+          if [[ -z "$tag" ]]; then
+            echo "Swift package already tagged at $GITHUB_SHA"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" "$GITHUB_SHA" -m "FlipBook Swift package $tag"
+          git push origin "refs/tags/$tag"
+          echo "Swift package $tag at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
   # ============================================================================
   # Deploy Job - Only on master push
   # ============================================================================
   deploy-pages:
     name: Deploy to GitHub Pages
     runs-on: ubuntu-latest
-    needs: [build, e2e-tests]
-    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    needs: [changes, build]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/master' &&
+      github.event_name == 'push' && needs.changes.outputs.pages == 'true'
     permissions:
       pages: write
       id-token: write
     environment:
       name: github-pages
-      url: https://doradsoft.github.io/html-flip-book/
+      url: https://doradsoft.github.io/flip-book/
     steps:
       - name: Download Build Artifacts
         uses: actions/download-artifact@v8
@@ -333,8 +529,10 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
-    needs: [build, unit-tests, e2e-tests]
-    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    needs: [changes, build]
+    if: >-
+      !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/master' &&
+      github.event_name == 'push' && needs.changes.outputs.npm == 'true'
     permissions:
       contents: write
     steps:
@@ -358,22 +556,23 @@ jobs:
         id: version
         run: |
           VERSION=$(node scripts/next-version.mts)
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "tag=v$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Check if tag exists
         id: check_tag
         run: |
           if git rev-parse "v${{ steps.version.outputs.version }}" >/dev/null 2>&1; then
-            echo "exists=true" >> $GITHUB_OUTPUT
+            echo "exists=true" >> "$GITHUB_OUTPUT"
           else
-            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Create Release
         if: steps.check_tag.outputs.exists == 'false'
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
+          target_commitish: ${{ github.sha }}
           tag_name: ${{ steps.version.outputs.tag }}
           name: ${{ steps.version.outputs.tag }}
           generate_release_notes: true

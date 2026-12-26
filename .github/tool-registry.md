@@ -86,7 +86,7 @@ Each entry should include:
 
 - [Glob imports](https://vite.dev/guide/features.html#glob-import) create deferred import functions by default; `import: "default"` returns the asset value when called. Keep chapter PDF loaders aligned with page slots and invoke only the selected loaders during download. `eager: true` embeds the PDFs in the initial application graph.
 - Ordinary dynamic imports defer Markdown and PDF exporters until the corresponding reader or download needs them. Keep the existing chunk warning limit and remove startup dependencies instead of raising it.
-- `import.meta.env.BASE_URL` preserves the configured Pages prefix when requesting a PDF-only font. Exercise the production bundle under `/html-flip-book/` and verify a real PDF download plus a successful font response.
+- `import.meta.env.BASE_URL` preserves the configured Pages prefix when requesting a PDF-only font. Exercise the production bundle under `/flip-book/` and verify a real PDF download plus a successful font response.
 
 ## Vite React and native configuration
 
@@ -109,3 +109,10 @@ Each entry should include:
 - Discover month starts and leap months from the runtime's actual fields. Treat month-name strings as opaque identifiers; the demo's month names are separate presentation data. [Unicode's calendar data](https://unicode.org/reports/tr35/tr35-dates.html#Calendar_Elements) documents calendar-specific month naming.
 - Index civil days in UTC and construct local dates from their civil fields. Dividing elapsed local hours by 24 would make clock changes affect date indexing.
 - The previous demo conversion file claimed its Hebcal port was MIT-licensed, but [upstream declares GPL-2.0-or-later](https://github.com/hebcal/hdate-js/blob/main/package.json). The port was replaced with platform calls; no copied calendar algorithm, package, or network service remains.
+
+## Swift Package Manager
+
+Swift 6.4.4, tools version 5.9, 2026-12-26
+
+- [PackageDescription](https://docs.swift.org/package-manager/PackageDescription/PackageDescription.html) supports explicit target paths below the manifest. This keeps the iOS sources in `swift/` while Xcode discovers the package at the repository root.
+- The app pins a Git revision. Use an iOS simulator to exercise the UIKit adapter in addition to portable `swift test` checks.

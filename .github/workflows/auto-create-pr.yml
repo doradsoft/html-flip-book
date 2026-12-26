@@ -25,7 +25,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           PR_EXISTS=$(gh pr list --head "${{ github.ref_name }}" --json number --jq 'length')
-          echo "exists=$PR_EXISTS" >> $GITHUB_OUTPUT
+          echo "exists=$PR_EXISTS" >> "$GITHUB_OUTPUT"
 
       - name: Extract commit message
         if: steps.check-pr.outputs.exists == '0'
@@ -33,7 +33,7 @@ jobs:
         run: |
           # Get the first line as title
           TITLE=$(git log -1 --pretty=%s)
-          echo "title=$TITLE" >> $GITHUB_OUTPUT
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
           # Get the commit body
           BODY=$(git log -1 --pretty=%b | tail -n +1)
@@ -43,7 +43,7 @@ jobs:
             echo "body<<EOF"
             echo "$BODY"
             echo "EOF"
-          } >> $GITHUB_OUTPUT
+          } >> "$GITHUB_OUTPUT"
 
       - name: Create Pull Request
         if: steps.check-pr.outputs.exists == '0'

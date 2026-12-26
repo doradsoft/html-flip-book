@@ -2,7 +2,7 @@
 
 ## LTR Book (English)
 
-[**Live Demo →**](https://doradsoft.github.io/html-flip-book/)
+[**Live Demo →**](https://doradsoft.github.io/flip-book/)
 
 ```tsx
 import { useRef } from 'react';

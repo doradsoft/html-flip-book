@@ -4,7 +4,7 @@
 
 	"private": true,
 	"description": "Flipbook component for HTML",
-	"homepage": "https://doradsoft.github.io/html-flip-book/",
+	"homepage": "https://doradsoft.github.io/flip-book/",
 	"type": "module",
 	"engines": {
 		"node": ">=24.0.0"
@@ -13,7 +13,7 @@
 		"predev": "node -e \"try{require('child_process').execSync('bunx kill-port 5173',{stdio:'ignore'})}catch{}\"",
 		"dev": "vite",
 		"predeploy": "bun run build",
-		"deploy": "gh-pages -d dist -r https://github.com/doradsoft/html-flip-book.git",
+		"deploy": "gh-pages -d dist -r https://github.com/doradsoft/flip-book.git",
 		"build": "vite build --mode development",
 		"generate:en-pdf": "node scripts/generate-en-pdf.mts"
 	},

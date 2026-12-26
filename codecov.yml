@@ -36,8 +36,14 @@ comment:
 
 flags:
   base:
+    carryforward: true
     paths:
       - base/src/
   react:
+    carryforward: true
     paths:
       - react/src/
+  swift:
+    carryforward: true
+    paths:
+      - swift/Sources/

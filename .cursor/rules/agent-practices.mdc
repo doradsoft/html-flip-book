@@ -1,5 +1,5 @@
 ---
-description: General agent behavior rules for html-flip-book
+description: General agent behavior rules for flip-book
 alwaysApply: true
 ---
 
@@ -17,4 +17,4 @@ alwaysApply: true
 
 ## Consumers
 
-- `bible-on-site` is the primary consumer of this library. When making type or API changes, be aware that `bible-on-site` CI depends on the **published** npm package. The published version must be updated before `bible-on-site` CI can pass.
+- `bible-on-site` is the primary consumer of this library. When making web type or API changes, be aware that `bible-on-site` CI depends on the **published** npm package. The published version must be updated before `bible-on-site` CI can pass.

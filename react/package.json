@@ -21,13 +21,13 @@
 	"files": [
 		"dist"
 	],
-	"homepage": "https://github.com/doradsoft/html-flip-book",
+	"homepage": "https://github.com/doradsoft/flip-book",
 	"repository": {
 		"type": "git",
-		"url": "git+https://github.com/doradsoft/html-flip-book.git"
+		"url": "git+https://github.com/doradsoft/flip-book.git"
 	},
 	"bugs": {
-		"url": "https://github.com/doradsoft/html-flip-book/issues"
+		"url": "https://github.com/doradsoft/flip-book/issues"
 	},
 	"keywords": [
 		"book",
