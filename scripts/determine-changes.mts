@@ -27,7 +27,7 @@ type Action = keyof typeof none;
 function webActions(file: string): Action[] {
 	if (file.startsWith("react/example/")) return ["web", "pages"];
 	if (webBuildInputs.has(file) || /^(base|react|assets)\//.test(file)) {
-		if (/\/__tests__\/|\.test\.tsx?$/.test(file)) return ["web"];
+		if (file.includes("/__tests__/") || /\.test\.tsx?$/.test(file)) return ["web"];
 		return ["web", "npm", "pages"];
 	}
 	if (/^(vanilla|e2e|perf)\//.test(file)) return ["web"];
@@ -55,11 +55,14 @@ function actionsFor(file: string): Action[] {
 
 /** Select CI separately from releases, accumulating every action across the diff. */
 export function planChanges(files: string[]) {
-	const plan = { ...none };
-	for (const file of files) {
-		for (const action of actionsFor(file)) plan[action] = true;
-	}
-	return plan;
+	const selected = new Set(files.flatMap(actionsFor));
+	return {
+		web: selected.has("web"),
+		swift: selected.has("swift"),
+		npm: selected.has("npm"),
+		pages: selected.has("pages"),
+		swift_tag: selected.has("swift_tag"),
+	};
 }
 
 export function determineChanges(

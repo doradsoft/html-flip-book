@@ -4,6 +4,8 @@ on:
   push:
     branches-ignore:
       - master
+      # The release workflow opens and tracks its own version PR.
+      - codex/bump-version-*
       - gh-readonly-queue/**
       - dependabot/**
       - renovate/**

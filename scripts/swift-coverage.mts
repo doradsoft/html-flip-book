@@ -5,14 +5,18 @@ interface SwiftFile {
 	lines: { number: string; count: number }[];
 }
 
+function sourceFile(header: string): SwiftFile | undefined {
+	const path = header.match(/(?:^|\/)(swift\/Sources\/.*\.swift):$/)?.[1];
+	return path ? { path, lines: [] } : undefined;
+}
+
 /** Capture executable lines only, ignoring '*' markers and branch subranges. */
 function swiftFiles(archive: string) {
 	const files: SwiftFile[] = [];
 	let file: SwiftFile | undefined;
 	for (const row of archive.split(/\r?\n/)) {
 		if (row.endsWith(":")) {
-			const path = row.match(/(?:^|\/)(swift\/Sources\/.*\.swift):$/)?.[1];
-			file = path ? { path, lines: [] } : undefined;
+			file = sourceFile(row);
 			if (file) files.push(file);
 			continue;
 		}

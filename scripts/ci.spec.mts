@@ -137,6 +137,13 @@ test("Swift tag progression ignores npm, orders patches numerically and tolerate
 	assert.equal(nextSwiftTag(tags, ["swift-v0.1.9"]), undefined);
 });
 
+test("Only the release workflow opens a version bump pull request", () => {
+	const bump = readFileSync(".github/workflows/auto-bump-version.yml", "utf8");
+	const auto = readFileSync(".github/workflows/auto-create-pr.yml", "utf8");
+	assert.ok(bump.includes('BRANCH="codex/bump-version-$NEXT_VERSION"'));
+	assert.ok(auto.includes("- codex/bump-version-*"));
+});
+
 test("Convert only executable Swift library lines from xccov into relative LCOV", () => {
 	const report = [
 		"/tmp/app/swift/Sources/FlipBook/Reader.swift:",
